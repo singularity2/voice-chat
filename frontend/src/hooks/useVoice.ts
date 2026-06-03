@@ -1,0 +1,211 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export type ConnectionState = "disconnected" | "connecting" | "connected";
+export type ListeningState = "idle" | "listening" | "processing" | "speaking";
+
+interface Message {
+  role: "user" | "assistant";
+  text: string;
+}
+
+interface UseVoiceReturn {
+  connectionState: ConnectionState;
+  listeningState: ListeningState;
+  messages: Message[];
+  error: string | null;
+  connect: () => void;
+  disconnect: () => void;
+  audioLevel: number;
+}
+
+const SILENCE_THRESHOLD = 0.01;
+const SILENCE_DURATION_MS = 1500;
+const SAMPLE_RATE = 16000;
+
+export function useVoice(): UseVoiceReturn {
+  const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
+  const [listeningState, setListeningState] = useState<ListeningState>("idle");
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+  const audioBufferRef = useRef<Int16Array[]>([]);
+  const isRecordingRef = useRef(false);
+  const audioQueueRef = useRef<ArrayBuffer[]>([]);
+  const isPlayingRef = useRef(false);
+
+  const playAudioQueue = useCallback(async () => {
+    if (isPlayingRef.current || audioQueueRef.current.length === 0) return;
+    isPlayingRef.current = true;
+    setListeningState("speaking");
+
+    const ctx = audioContextRef.current;
+    if (!ctx) return;
+
+    while (audioQueueRef.current.length > 0) {
+      const pcmData = audioQueueRef.current.shift()!;
+      const int16 = new Int16Array(pcmData);
+      const float32 = new Float32Array(int16.length);
+      for (let i = 0; i < int16.length; i++) {
+        float32[i] = int16[i] / 32768;
+      }
+
+      const buffer = ctx.createBuffer(1, float32.length, 24000);
+      buffer.getChannelData(0).set(float32);
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+
+      await new Promise<void>((resolve) => {
+        source.onended = () => resolve();
+        source.start();
+      });
+    }
+
+    isPlayingRef.current = false;
+    setListeningState("listening");
+  }, []);
+
+  const sendAudioBuffer = useCallback(() => {
+    if (audioBufferRef.current.length === 0 || !wsRef.current) return;
+
+    const totalLength = audioBufferRef.current.reduce((sum, buf) => sum + buf.length, 0);
+    const combined = new Int16Array(totalLength);
+    let offset = 0;
+    for (const buf of audioBufferRef.current) {
+      combined.set(buf, offset);
+      offset += buf.length;
+    }
+    audioBufferRef.current = [];
+
+    wsRef.current.send(combined.buffer);
+    setListeningState("processing");
+  }, []);
+
+  const connect = useCallback(async () => {
+    setConnectionState("connecting");
+    setError(null);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setError("Microphone access requires HTTPS. Use https:// in the URL.");
+      setConnectionState("disconnected");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { sampleRate: SAMPLE_RATE, channelCount: 1, echoCancellation: true },
+      });
+      mediaStreamRef.current = stream;
+
+      const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+      audioContextRef.current = ctx;
+
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+
+      const wsUrl = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        setConnectionState("connected");
+        setListeningState("listening");
+        setError(null);
+        isRecordingRef.current = true;
+      };
+
+      ws.onerror = () => {
+        setError("WebSocket connection failed — is the backend running?");
+      };
+
+      ws.onmessage = (event) => {
+        if (event.data instanceof Blob) {
+          event.data.arrayBuffer().then((buf) => {
+            audioQueueRef.current.push(buf);
+            playAudioQueue();
+          });
+          return;
+        }
+
+        const data = JSON.parse(event.data);
+        if (data.type === "transcript") {
+          setMessages((prev) => [...prev, { role: "user", text: data.text }]);
+        } else if (data.type === "response_end") {
+          setMessages((prev) => [...prev, { role: "assistant", text: data.text }]);
+        }
+      };
+
+      ws.onclose = () => {
+        setConnectionState("disconnected");
+        setListeningState("idle");
+        isRecordingRef.current = false;
+      };
+
+      processor.onaudioprocess = (e) => {
+        if (!isRecordingRef.current || isPlayingRef.current) return;
+
+        const input = e.inputBuffer.getChannelData(0);
+        let sum = 0;
+        for (let i = 0; i < input.length; i++) {
+          sum += input[i] * input[i];
+        }
+        const rms = Math.sqrt(sum / input.length);
+        setAudioLevel(rms);
+
+        const int16 = new Int16Array(input.length);
+        for (let i = 0; i < input.length; i++) {
+          int16[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
+        }
+
+        if (rms > SILENCE_THRESHOLD) {
+          audioBufferRef.current.push(int16);
+
+          if (silenceTimerRef.current) {
+            clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = null;
+          }
+        } else {
+          if (audioBufferRef.current.length > 0 && !silenceTimerRef.current) {
+            silenceTimerRef.current = window.setTimeout(() => {
+              sendAudioBuffer();
+              silenceTimerRef.current = null;
+            }, SILENCE_DURATION_MS);
+          }
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(ctx.destination);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(`Connection failed: ${msg}`);
+      setConnectionState("disconnected");
+    }
+  }, [sendAudioBuffer, playAudioQueue]);
+
+  const disconnect = useCallback(() => {
+    isRecordingRef.current = false;
+    wsRef.current?.close();
+    processorRef.current?.disconnect();
+    mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+    audioContextRef.current?.close();
+    setConnectionState("disconnected");
+    setListeningState("idle");
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      disconnect();
+    };
+  }, [disconnect]);
+
+  return { connectionState, listeningState, messages, error, connect, disconnect, audioLevel };
+}

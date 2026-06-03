@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(chmod +x *)",
+      "Bash(npm install *)",
+      "Bash(xcode-select -p)",
+      "Bash(npx tsc *)",
+      "Bash(npx vite *)",
+      "Bash(pyenv versions *)",
+      "Read(//Library/Frameworks/Python.framework/Versions/**)",
+      "Bash(brew list *)",
+      "Bash(brew install *)",
+      "Bash(/opt/homebrew/opt/python@3.12/bin/python3.12 *)",
+      "Bash(ipconfig getifaddr *)",
+      "Bash(awk '{print $2}')",
+      "Bash(curl *)",
+      "Bash(openssl req *)",
+      "Bash(npm uninstall *)",
+      "Bash(git rm *)",
+      "Bash(git add *)"
+    ]
+  }
+}
