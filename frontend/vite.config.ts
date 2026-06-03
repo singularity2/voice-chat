@@ -19,6 +19,9 @@ export default defineConfig({
       "/health": {
         target: "http://localhost:8765",
       },
+      "/characters": {
+        target: "http://localhost:8765",
+      },
     },
   },
 });

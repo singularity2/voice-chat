@@ -1,10 +1,11 @@
 import { useVoice } from "./hooks/useVoice";
 import { VoiceOrb } from "./components/VoiceOrb";
 import { MessageList } from "./components/MessageList";
+import { CharacterSelect } from "./components/CharacterSelect";
 import "./App.css";
 
 export default function App() {
-  const { connectionState, listeningState, messages, error, connect, disconnect, audioLevel } =
+  const { connectionState, listeningState, messages, error, connect, disconnect, sendJson, audioLevel } =
     useVoice();
 
   const handleOrbClick = () => {
@@ -15,11 +16,18 @@ export default function App() {
     }
   };
 
+  const handleCharacterChange = (id: string) => {
+    sendJson({ type: "set_character", character: id });
+  };
+
   return (
     <div className="app">
       <header className="header">
         <h1>Voice Assistant</h1>
-        <span className={`status status-${connectionState}`}>{connectionState}</span>
+        <div className="header-controls">
+          <CharacterSelect onSelect={handleCharacterChange} />
+          <span className={`status status-${connectionState}`}>{connectionState}</span>
+        </div>
       </header>
       <main className="main">
         <MessageList messages={messages} />

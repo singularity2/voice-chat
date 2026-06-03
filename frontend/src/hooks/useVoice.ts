@@ -15,6 +15,7 @@ interface UseVoiceReturn {
   error: string | null;
   connect: () => void;
   disconnect: () => void;
+  sendJson: (data: unknown) => void;
   audioLevel: number;
 }
 
@@ -207,5 +208,11 @@ export function useVoice(): UseVoiceReturn {
     };
   }, [disconnect]);
 
-  return { connectionState, listeningState, messages, error, connect, disconnect, audioLevel };
+  const sendJson = useCallback((data: unknown) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(data));
+    }
+  }, []);
+
+  return { connectionState, listeningState, messages, error, connect, disconnect, sendJson, audioLevel };
 }
