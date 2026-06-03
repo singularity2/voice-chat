@@ -1,5 +1,16 @@
 {
   "mcpServers": {
+    "mist-cloud": {
+      "command": "npx",
+      "args": [
+        "mcp-remote",
+        "https://mcp.ai.juniper.net/mcp/mist",
+        "--header",
+        "Authorization:Bearer ${MIST_API_TOKEN}",
+        "--header",
+        "X-Mist-Base-URL:https://api.mist.com"
+      ]
+    },
     "example-filesystem": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/workspace"],

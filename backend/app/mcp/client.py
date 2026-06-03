@@ -2,6 +2,8 @@
 
 import json
 import logging
+import os
+import re
 from contextlib import AsyncExitStack
 from pathlib import Path
 
@@ -34,10 +36,14 @@ class MCPManager:
             except Exception as e:
                 logger.warning(f"MCP server '{name}' unavailable, skipping: {e}")
 
+    def _expand_env_vars(self, value: str) -> str:
+        return re.sub(r"\$\{(\w+)\}", lambda m: os.environ.get(m.group(1), m.group(0)), value)
+
     async def _connect_server(self, name: str, server_config: dict):
+        args = [self._expand_env_vars(a) for a in server_config.get("args", [])]
         params = StdioServerParameters(
             command=server_config["command"],
-            args=server_config.get("args", []),
+            args=args,
             env=server_config.get("env"),
         )
         read_stream, write_stream = await self._exit_stack.enter_async_context(
