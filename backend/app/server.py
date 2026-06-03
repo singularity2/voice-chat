@@ -48,11 +48,20 @@ async def startup():
 
     if settings.tts_provider == "kokoro":
         try:
+            import torch
             from kokoro import KPipeline
-            kokoro_pipeline = KPipeline(lang_code="a")
+
+            if torch.cuda.is_available():
+                device = "cuda"
+            elif torch.backends.mps.is_available():
+                device = "mps"
+            else:
+                device = "cpu"
+
+            kokoro_pipeline = KPipeline(lang_code="a", device=device)
             for _, _, _ in kokoro_pipeline("ready", voice=settings.kokoro_voice):
                 pass
-            logger.info("Kokoro TTS pre-loaded")
+            logger.info(f"Kokoro TTS pre-loaded on {device}")
         except ImportError:
             logger.warning("Kokoro not installed")
 
