@@ -66,7 +66,9 @@ async def websocket_endpoint(ws: WebSocket):
 
             if "bytes" in message:
                 audio_data = message["bytes"]
-                text = pipeline.transcribe(audio_data)
+                text = await asyncio.get_event_loop().run_in_executor(
+                    None, pipeline.transcribe, audio_data
+                )
                 if not text:
                     continue
 
@@ -118,22 +120,25 @@ async def _synthesize_kokoro(text: str) -> bytes | None:
         return None
 
     try:
-        import numpy as np
-
-        audio_segments = []
-        for _, _, audio in kokoro_pipeline(text, voice=settings.kokoro_voice):
-            if audio is not None:
-                audio_segments.append(audio)
-
-        if not audio_segments:
-            return None
-
-        combined = np.concatenate(audio_segments)
-        pcm_bytes = (combined * 32767).astype(np.int16).tobytes()
-        return pcm_bytes
+        return await asyncio.get_event_loop().run_in_executor(None, _kokoro_sync, text)
     except Exception as e:
         logger.error(f"Kokoro TTS error: {e}")
         return None
+
+
+def _kokoro_sync(text: str) -> bytes | None:
+    import numpy as np
+
+    audio_segments = []
+    for _, _, audio in kokoro_pipeline(text, voice=settings.kokoro_voice):
+        if audio is not None:
+            audio_segments.append(audio)
+
+    if not audio_segments:
+        return None
+
+    combined = np.concatenate(audio_segments)
+    return (combined * 32767).astype(np.int16).tobytes()
 
 
 async def _synthesize_openai(text: str) -> bytes | None:

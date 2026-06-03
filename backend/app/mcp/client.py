@@ -7,10 +7,13 @@ import re
 from contextlib import AsyncExitStack
 from pathlib import Path
 
+from dotenv import load_dotenv
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from app.config import settings
+
+load_dotenv(override=True)
 
 logger = logging.getLogger(__name__)
 
