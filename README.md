@@ -21,13 +21,73 @@ Open-source voice chatbot with swappable STT, LLM, and TTS providers. Always-lis
 
 ### Backend
 
+#### One-time setup
+
 ```bash
 cd backend
+```
+
+Create a virtual environment.
+
+macOS (Homebrew Python 3.12):
+
+```bash
 /opt/homebrew/opt/python@3.12/bin/python3.12 -m venv .venv
+```
+
+Windows PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+```
+
+If that does not work, try:
+
+```powershell
+py -3 -m venv .venv
+```
+
+or:
+
+```powershell
+python -m venv .venv
+```
+
+Activate the virtual environment.
+
+macOS/Linux:
+
+```bash
 source .venv/bin/activate
+```
+
+Windows PowerShell:
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+If PowerShell blocks activation, run:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.venv\Scripts\Activate.ps1
+```
+
+Install dependencies and create your environment file:
+
+```bash
 pip install -e ".[kokoro,dev]"
 cp .env.example .env
-# Edit .env — set at least one LLM API key
+```
+
+Edit `.env` and set at least one LLM API key.
+
+#### Run the backend
+
+With the virtual environment activated:
+
+```bash
 python main.py
 ```
 
@@ -42,7 +102,7 @@ npm run dev
 ### Access
 
 - **Same machine:** https://localhost:3000
-- **Other devices on network:** https://\<your-ip\>:3000 (accept the self-signed cert warning)
+- **Other devices on network:** https://<your-ip>:3000 (accept the self-signed cert warning)
 
 For network access, generate HTTPS certs first:
 
