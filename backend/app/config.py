@@ -19,16 +19,23 @@ class Settings(BaseSettings):
     anthropic_model: str = "claude-sonnet-4-20250514"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o"
+    openai_base_url: str = "https://api.openai.com/v1"
 
     # TTS
     tts_provider: str = "kokoro"
     kokoro_model: str = "kokoro-v0"
     kokoro_voice: str = "af_bella"
+    fish_speech_url: str = "http://localhost:8080"
+    fish_speech_voice: str = "default"
 
     # MCP
     mcp_config_path: str = "./config/mcp.json"
 
-    # System prompt
+    # Characters / Personas
+    characters_path: str = "./config/characters.json"
+    default_character: str = ""
+
+    # System prompt (fallback when no character is active)
     system_prompt: str = "You are a helpful voice assistant. Keep responses concise and conversational."
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}

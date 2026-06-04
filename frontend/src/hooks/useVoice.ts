@@ -16,7 +16,9 @@ interface UseVoiceReturn {
   connect: () => void;
   disconnect: () => void;
   sendJson: (data: unknown) => void;
+  sendText: (text: string) => void;
   audioLevel: number;
+  textOnly: boolean;
 }
 
 const SILENCE_THRESHOLD = 0.01;
@@ -24,6 +26,7 @@ const SILENCE_DURATION_MS = 1500;
 const SAMPLE_RATE = 16000;
 
 export function useVoice(): UseVoiceReturn {
+  const textOnly = new URLSearchParams(window.location.search).has("text");
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
   const [listeningState, setListeningState] = useState<ListeningState>("idle");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -93,35 +96,10 @@ export function useVoice(): UseVoiceReturn {
     setConnectionState("connecting");
     setError(null);
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setError("Microphone access requires HTTPS. Use https:// in the URL.");
-      setConnectionState("disconnected");
-      return;
-    }
-
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { sampleRate: SAMPLE_RATE, channelCount: 1, echoCancellation: true },
-      });
-      mediaStreamRef.current = stream;
-
-      const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
-      audioContextRef.current = ctx;
-
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      processorRef.current = processor;
-
       const wsUrl = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
-
-      ws.onopen = () => {
-        setConnectionState("connected");
-        setListeningState("listening");
-        setError(null);
-        isRecordingRef.current = true;
-      };
 
       ws.onerror = () => {
         setError("WebSocket connection failed — is the backend running?");
@@ -150,47 +128,91 @@ export function useVoice(): UseVoiceReturn {
         isRecordingRef.current = false;
       };
 
-      processor.onaudioprocess = (e) => {
-        if (!isRecordingRef.current || isPlayingRef.current) return;
+      if (textOnly) {
+        ws.onopen = () => {
+          setConnectionState("connected");
+          setListeningState("idle");
+          setError(null);
 
-        const input = e.inputBuffer.getChannelData(0);
-        let sum = 0;
-        for (let i = 0; i < input.length; i++) {
-          sum += input[i] * input[i];
+          const ctx = new AudioContext({ sampleRate: 24000 });
+          audioContextRef.current = ctx;
+        };
+      } else {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setError("Microphone access requires HTTPS. Use https:// in the URL.");
+          setConnectionState("disconnected");
+          return;
         }
-        const rms = Math.sqrt(sum / input.length);
-        setAudioLevel(rms);
 
-        const int16 = new Int16Array(input.length);
-        for (let i = 0; i < input.length; i++) {
-          int16[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const hasMic = devices.some((d) => d.kind === "audioinput");
+        if (!hasMic) {
+          setError("No microphone found. Please connect a microphone and try again.");
+          setConnectionState("disconnected");
+          return;
         }
 
-        if (rms > SILENCE_THRESHOLD) {
-          audioBufferRef.current.push(int16);
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true },
+        });
+        mediaStreamRef.current = stream;
 
-          if (silenceTimerRef.current) {
-            clearTimeout(silenceTimerRef.current);
-            silenceTimerRef.current = null;
+        const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+        audioContextRef.current = ctx;
+
+        const source = ctx.createMediaStreamSource(stream);
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        processorRef.current = processor;
+
+        ws.onopen = () => {
+          setConnectionState("connected");
+          setListeningState("listening");
+          setError(null);
+          isRecordingRef.current = true;
+        };
+
+        processor.onaudioprocess = (e) => {
+          if (!isRecordingRef.current || isPlayingRef.current) return;
+
+          const input = e.inputBuffer.getChannelData(0);
+          let sum = 0;
+          for (let i = 0; i < input.length; i++) {
+            sum += input[i] * input[i];
           }
-        } else {
-          if (audioBufferRef.current.length > 0 && !silenceTimerRef.current) {
-            silenceTimerRef.current = window.setTimeout(() => {
-              sendAudioBuffer();
+          const rms = Math.sqrt(sum / input.length);
+          setAudioLevel(rms);
+
+          const int16 = new Int16Array(input.length);
+          for (let i = 0; i < input.length; i++) {
+            int16[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
+          }
+
+          if (rms > SILENCE_THRESHOLD) {
+            audioBufferRef.current.push(int16);
+
+            if (silenceTimerRef.current) {
+              clearTimeout(silenceTimerRef.current);
               silenceTimerRef.current = null;
-            }, SILENCE_DURATION_MS);
+            }
+          } else {
+            if (audioBufferRef.current.length > 0 && !silenceTimerRef.current) {
+              silenceTimerRef.current = window.setTimeout(() => {
+                sendAudioBuffer();
+                silenceTimerRef.current = null;
+              }, SILENCE_DURATION_MS);
+            }
           }
-        }
-      };
+        };
 
-      source.connect(processor);
-      processor.connect(ctx.destination);
+        source.connect(processor);
+        processor.connect(ctx.destination);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(`Connection failed: ${msg}`);
       setConnectionState("disconnected");
     }
-  }, [sendAudioBuffer, playAudioQueue]);
+  }, [sendAudioBuffer, playAudioQueue, textOnly]);
 
   const disconnect = useCallback(() => {
     isRecordingRef.current = false;
@@ -214,5 +236,11 @@ export function useVoice(): UseVoiceReturn {
     }
   }, []);
 
-  return { connectionState, listeningState, messages, error, connect, disconnect, sendJson, audioLevel };
+  const sendText = useCallback((text: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "text_input", text }));
+    }
+  }, []);
+
+  return { connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText, audioLevel, textOnly };
 }

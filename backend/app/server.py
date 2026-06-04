@@ -29,6 +29,7 @@ pipeline = VoicePipeline(mcp_manager)
 
 characters: dict = {}
 current_voice: str = settings.kokoro_voice
+current_tts_provider: str = settings.tts_provider
 
 
 kokoro_pipeline = None
@@ -40,13 +41,20 @@ async def startup():
     await mcp_manager.start()
     await pipeline.start()
 
-    chars_path = Path("config/characters.json")
+    chars_path = Path(settings.characters_path)
     if chars_path.exists():
         with open(chars_path) as f:
             characters = json.load(f).get("characters", {})
         logger.info(f"Loaded {len(characters)} characters: {list(characters.keys())}")
 
-    if settings.tts_provider == "kokoro":
+    if settings.default_character and settings.default_character in characters:
+        _apply_character(settings.default_character)
+        logger.info(f"Default character: {settings.default_character}")
+
+    needs_kokoro = settings.tts_provider == "kokoro" or any(
+        c.get("tts_provider", settings.tts_provider) == "kokoro" for c in characters.values()
+    )
+    if needs_kokoro:
         try:
             import torch
             from kokoro import KPipeline
@@ -107,6 +115,21 @@ async def websocket_endpoint(ws: WebSocket):
                 data = json.loads(message["text"])
                 if data.get("type") == "config":
                     logger.info(f"Client config: {data}")
+                elif data.get("type") == "text_input":
+                    text = data.get("text", "").strip()
+                    if text:
+                        await ws.send_json({"type": "transcript", "text": text, "role": "user"})
+
+                        response_text = ""
+                        async for chunk in pipeline.generate_response(text):
+                            response_text += chunk
+                            await ws.send_json({"type": "response_chunk", "text": chunk})
+
+                        await ws.send_json({"type": "response_end", "text": response_text})
+
+                        audio_bytes = await synthesize_speech(response_text)
+                        if audio_bytes:
+                            await ws.send_bytes(audio_bytes)
                 elif data.get("type") == "set_character":
                     char_id = data.get("character")
                     if char_id in characters:
@@ -130,10 +153,12 @@ async def websocket_endpoint(ws: WebSocket):
 
 
 async def synthesize_speech(text: str) -> bytes | None:
-    if settings.tts_provider == "kokoro":
+    if current_tts_provider == "kokoro":
         return await _synthesize_kokoro(text)
-    elif settings.tts_provider == "openai":
+    elif current_tts_provider == "openai":
         return await _synthesize_openai(text)
+    elif current_tts_provider == "fish_speech":
+        return await _synthesize_fish_speech(text)
     return None
 
 
@@ -182,10 +207,38 @@ async def _synthesize_openai(text: str) -> bytes | None:
         return None
 
 
+async def _synthesize_fish_speech(text: str) -> bytes | None:
+    try:
+        import httpx
+
+        voice = current_voice if current_tts_provider == "fish_speech" else settings.fish_speech_voice
+        payload = {
+            "text": text,
+            "format": "pcm",
+            "chunk_length": 200,
+            "streaming": False,
+        }
+        if voice and voice != "default":
+            payload["reference_id"] = voice
+
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{settings.fish_speech_url}/v1/tts",
+                json=payload,
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            return response.content
+    except Exception as e:
+        logger.error(f"Fish Speech TTS error: {e}")
+        return None
+
+
 def _apply_character(char_id: str):
-    global current_voice
+    global current_voice, current_tts_provider
     char = characters[char_id]
     current_voice = char["voice"]
+    current_tts_provider = char.get("tts_provider", settings.tts_provider)
     pipeline.conversation_history = [{"role": "system", "content": char["system_prompt"]}]
 
 
@@ -193,7 +246,7 @@ def _apply_character(char_id: str):
 async def get_characters():
     return {
         "characters": {
-            k: {"name": v["name"], "voice": v["voice"]}
+            k: {"name": v["name"], "voice": v["voice"], "system_prompt": v["system_prompt"]}
             for k, v in characters.items()
         },
         "current": next(
@@ -201,6 +254,42 @@ async def get_characters():
             None,
         ),
     }
+
+
+@app.post("/characters/{char_id}")
+async def set_character(char_id: str):
+    if char_id not in characters:
+        return {"error": f"Unknown character: {char_id}", "available": list(characters.keys())}
+    _apply_character(char_id)
+    logger.info(f"Switched to character: {char_id}")
+    return {"character": char_id, "name": characters[char_id]["name"]}
+
+
+@app.get("/voices")
+async def get_voices():
+    voices = {}
+    try:
+        from huggingface_hub import list_repo_tree
+        files = list_repo_tree("hexgrad/Kokoro-82M", path_in_repo="voices")
+        for f in files:
+            name = f.rfilename.removeprefix("voices/").removesuffix(".pt")
+            prefix = name[:2]
+            lang_map = {
+                "af": "American Female", "am": "American Male",
+                "bf": "British Female", "bm": "British Male",
+                "ef": "Spanish Female", "em": "Spanish Male",
+                "ff": "French Female", "fm": "French Male",
+                "hf": "Hindi Female", "hm": "Hindi Male",
+                "if": "Italian Female", "im": "Italian Male",
+                "jf": "Japanese Female", "jm": "Japanese Male",
+                "pf": "Portuguese Female", "pm": "Portuguese Male",
+                "zf": "Chinese Female", "zm": "Chinese Male",
+            }
+            category = lang_map.get(prefix, "Other")
+            voices.setdefault(category, []).append(name)
+    except Exception as e:
+        logger.error(f"Failed to list voices: {e}")
+    return {"voices": voices}
 
 
 @app.get("/health")

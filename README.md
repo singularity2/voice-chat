@@ -7,8 +7,8 @@ Open-source voice chatbot with swappable STT, LLM, and TTS providers. Always-lis
 | Layer | Default | Alternatives |
 |-------|---------|--------------|
 | STT | Whisper (faster-whisper) | Parakeet |
-| LLM | Deepseek / Qwen | Claude, OpenAI, any OpenAI-compatible API |
-| TTS | Kokoro | OpenAI TTS |
+| LLM | Deepseek / Qwen | Claude, OpenAI, any OpenAI-compatible (Ollama, LM Studio) |
+| TTS | Kokoro | Fish Speech, OpenAI TTS |
 | Tools | MCP | Any MCP-compatible server |
 
 ## Quick Start
@@ -17,9 +17,9 @@ Open-source voice chatbot with swappable STT, LLM, and TTS providers. Always-lis
 
 - Python 3.12 (`brew install python@3.12`)
 - Node.js 20+
-- An LLM API key (Deepseek, Qwen, OpenAI, or Anthropic)
+- An LLM API key (Deepseek, Qwen, OpenAI, or Anthropic) — or a local LLM via Ollama/LM Studio
 
-### Backend
+### 1. Backend
 
 #### One-time setup
 
@@ -91,13 +91,57 @@ With the virtual environment activated:
 python main.py
 ```
 
-### Frontend
+This starts the WebSocket server and loads Kokoro TTS + Whisper STT in-process.
+
+### 2. Frontend
 
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
+
+### 3. Fish Speech (optional)
+
+Only needed if you want to use characters configured with `"tts_provider": "fish_speech"`. Kokoro characters work without this.
+
+**Requirements:**
+- NVIDIA GPU with 24GB+ VRAM
+- Linux or WSL (no native macOS support)
+- System packages: `apt install portaudio19-dev libsox-dev ffmpeg`
+
+**Install:**
+
+```bash
+git clone https://github.com/fishaudio/fish-speech.git
+cd fish-speech
+pip install -e ".[cu129]"  # match your CUDA version: cu126, cu128, cu129
+```
+
+**Download the model:**
+
+```bash
+# Requires: pip install huggingface_hub[cli]
+huggingface-cli download fishaudio/s2-pro --local-dir checkpoints/s2-pro
+```
+
+This downloads the S2-Pro model (~4B params, 80+ languages, voice cloning).
+
+**Start the server:**
+
+```bash
+python tools/api_server.py \
+  --llama-checkpoint-path checkpoints/s2-pro \
+  --decoder-checkpoint-path checkpoints/s2-pro/codec.pth \
+  --listen 0.0.0.0:8080 \
+  --compile
+```
+
+The `--compile` flag enables kernel fusion for ~10x speedup (first request will be slow while it compiles). The server provides a web UI at `http://localhost:8080/ui` for testing.
+
+**Voice cloning:** Upload reference audio via the web UI or API (`POST /v1/references/add`) to create custom voice IDs. Use that ID as the `"voice"` field in your character config.
+
+Set `FISH_SPEECH_URL=http://localhost:8080` in your `.env`.
 
 ### Access
 
@@ -121,16 +165,60 @@ All config is via environment variables in `backend/.env`:
 
 ```bash
 # Pick your LLM provider: deepseek | qwen | openai | anthropic
-LLM_PROVIDER=openai
-OPENAI_API_KEY=sk-...
+LLM_PROVIDER=deepseek
+DEEPSEEK_API_KEY=sk-...
 
-# TTS: kokoro | openai
+# For local LLMs (Ollama, LM Studio), use the openai provider with a custom base URL:
+# LLM_PROVIDER=openai
+# OPENAI_BASE_URL=http://localhost:11434/v1   # Ollama
+# OPENAI_BASE_URL=http://localhost:1234/v1    # LM Studio
+# OPENAI_MODEL=llama3
+
+# TTS: kokoro | openai | fish_speech
 TTS_PROVIDER=kokoro
+
+# Fish Speech (only needed if TTS_PROVIDER=fish_speech or a character uses it)
+# FISH_SPEECH_URL=http://localhost:8080
+# FISH_SPEECH_VOICE=default
 
 # STT: whisper
 STT_PROVIDER=whisper
 WHISPER_MODEL=base.en
+
+# Default character (optional — loads on startup)
+# DEFAULT_CHARACTER=bella
 ```
+
+## Characters / Personas
+
+Characters combine a system prompt, voice, and TTS provider. Defined in `backend/config/characters.json`.
+
+Each character specifies its own `tts_provider`, so you can mix Kokoro and Fish Speech characters freely. Kokoro runs inside the backend; Fish Speech requires its own server.
+
+**Switch at runtime:**
+- REST: `POST /characters/idea_partner`
+- WebSocket: `{"type": "set_character", "character": "idea_partner"}`
+- List available: `GET /characters`
+
+**Set a default for the whole session** in `.env`:
+```bash
+DEFAULT_CHARACTER=idea_partner
+```
+
+**Built-in characters:**
+
+| ID | Role | TTS |
+|----|------|-----|
+| `bella` | Warm, friendly assistant | Kokoro |
+| `heart` | Empathetic, emotionally intelligent | Kokoro |
+| `adam` | Direct, no-filler answers | Kokoro |
+| `emma` | Witty British assistant | Kokoro |
+| `george` | Distinguished British gentleman | Kokoro |
+| `idea_partner` | Develops and stress-tests ideas | Kokoro |
+| `coach` | Accountability-focused coaching | Kokoro |
+| `storyteller` | Creative/narrative collaborator | Kokoro |
+| `rubber_duck` | Listens, asks clarifying questions | Kokoro |
+| `fish_clone` | Example Fish Speech character | Fish Speech |
 
 ## MCP Tools
 
@@ -149,6 +237,16 @@ Configure MCP servers in `backend/config/mcp.json`:
 
 Tools are automatically exposed to the LLM during conversations.
 
+## API
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/ws` | WebSocket | Audio streaming + chat |
+| `/characters` | GET | List characters + current |
+| `/characters/{id}` | POST | Switch character |
+| `/voices` | GET | List available Kokoro voices |
+| `/health` | GET | Provider status |
+
 ## Docker
 
 ```bash
@@ -158,7 +256,10 @@ docker compose up
 ## Architecture
 
 ```
-Mic → [Client VAD] → WebSocket → Whisper STT → LLM (+ MCP tools) → Kokoro TTS → Speaker
+Mic → [Client VAD] → WebSocket → Whisper STT → LLM (+ MCP tools) → TTS → Speaker
+                                                                      ↑
+                                                          Kokoro (in-process) or
+                                                          Fish Speech (external)
 ```
 
 The LLM service boundary is the extension point — swap in LangGraph or any orchestrator later without touching the rest of the pipeline.

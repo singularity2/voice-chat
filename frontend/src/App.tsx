@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useVoice } from "./hooks/useVoice";
 import { VoiceOrb } from "./components/VoiceOrb";
 import { MessageList } from "./components/MessageList";
@@ -5,8 +6,9 @@ import { CharacterSelect } from "./components/CharacterSelect";
 import "./App.css";
 
 export default function App() {
-  const { connectionState, listeningState, messages, error, connect, disconnect, sendJson, audioLevel } =
+  const { connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText, audioLevel, textOnly } =
     useVoice();
+  const [inputText, setInputText] = useState("");
 
   const handleOrbClick = () => {
     if (connectionState === "disconnected") {
@@ -18,6 +20,14 @@ export default function App() {
 
   const handleCharacterChange = (id: string) => {
     sendJson({ type: "set_character", character: id });
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (inputText.trim() && connectionState === "connected") {
+      sendText(inputText.trim());
+      setInputText("");
+    }
   };
 
   return (
@@ -32,7 +42,27 @@ export default function App() {
       <main className="main">
         <MessageList messages={messages} />
         {error && <div className="error">{error}</div>}
-        <VoiceOrb state={listeningState} audioLevel={audioLevel} onClick={handleOrbClick} />
+        {textOnly ? (
+          <form className="text-input-form" onSubmit={handleSubmit}>
+            <input
+              type="text"
+              className="text-input"
+              placeholder={connectionState === "connected" ? "Type a message..." : "Click connect to start"}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              disabled={connectionState !== "connected"}
+              autoFocus
+            />
+            <button type="submit" className="send-button" disabled={connectionState !== "connected" || !inputText.trim()}>
+              Send
+            </button>
+          </form>
+        ) : (
+          <VoiceOrb state={listeningState} audioLevel={audioLevel} onClick={handleOrbClick} />
+        )}
+        {textOnly && connectionState === "disconnected" && (
+          <button className="connect-button" onClick={connect}>Connect</button>
+        )}
       </main>
     </div>
   );
