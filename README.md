@@ -142,7 +142,7 @@ python tools/api_server.py \
 ```powershell
 python tools/api_server.py `
  --llama-checkpoint-path checkpoints/s2-pro `
- --decoder-checkpoint-path checkpoints/s2-pro/codec.pth \
+ --decoder-checkpoint-path checkpoints/s2-pro/codec.pth `
  --listen 0.0.0.0:8080 `
  --compile
 ```
