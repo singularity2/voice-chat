@@ -245,6 +245,27 @@ async def _synthesize_openai(text: str) -> bytes | None:
         return None
 
 
+def _wav_to_pcm_int16(wav_bytes: bytes, target_sample_rate: int = 24000) -> bytes:
+    """Convert WAV bytes to raw int16 PCM at the sample rate the frontend expects."""
+    import io
+
+    import numpy as np
+    import soundfile as sf
+
+    audio, sample_rate = sf.read(io.BytesIO(wav_bytes), dtype="float32")
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+
+    if sample_rate != target_sample_rate:
+        duration = len(audio) / sample_rate
+        target_length = int(duration * target_sample_rate)
+        if target_length > 0:
+            indices = np.linspace(0, len(audio) - 1, target_length)
+            audio = np.interp(indices, np.arange(len(audio)), audio)
+
+    return (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
+
+
 async def _synthesize_fish_speech(text: str) -> bytes | None:
     try:
         import httpx
@@ -252,7 +273,7 @@ async def _synthesize_fish_speech(text: str) -> bytes | None:
         voice = current_voice if current_tts_provider == "fish_speech" else settings.fish_speech_voice
         payload = {
             "text": text,
-            "format": "pcm",
+            "format": "wav",
             "chunk_length": 200,
             "streaming": False,
         }
@@ -263,10 +284,10 @@ async def _synthesize_fish_speech(text: str) -> bytes | None:
             response = await client.post(
                 f"{settings.fish_speech_url}/v1/tts",
                 json=payload,
-                timeout=30.0,
+                timeout=httpx.Timeout(30.0, read=900.0),
             )
             response.raise_for_status()
-            return response.content
+            return _wav_to_pcm_int16(response.content)
     except Exception as e:
         logger.error(f"Fish Speech TTS error: {e}")
         return None
