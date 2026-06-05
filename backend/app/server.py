@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-import struct
+import re
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -81,10 +81,50 @@ async def shutdown():
     await mcp_manager.shutdown()
 
 
+SENTENCE_END = re.compile(r'(?<=[.!?…])\s|(?<=\n)')
+
+
+async def stream_response(ws: WebSocket, user_text: str, cancel: asyncio.Event):
+    """Generate LLM response and stream TTS sentence-by-sentence."""
+    await ws.send_json({"type": "transcript", "text": user_text, "role": "user"})
+
+    response_text = ""
+    sentence_buffer = ""
+
+    async for chunk in pipeline.generate_response(user_text):
+        if cancel.is_set():
+            break
+        response_text += chunk
+        sentence_buffer += chunk
+        await ws.send_json({"type": "response_chunk", "text": chunk})
+
+        parts = SENTENCE_END.split(sentence_buffer)
+        if len(parts) > 1:
+            for sentence in parts[:-1]:
+                if cancel.is_set():
+                    break
+                sentence = sentence.strip()
+                if sentence:
+                    audio_bytes = await synthesize_speech(sentence)
+                    if audio_bytes:
+                        await ws.send_bytes(audio_bytes)
+            sentence_buffer = parts[-1]
+
+    if not cancel.is_set() and sentence_buffer.strip():
+        audio_bytes = await synthesize_speech(sentence_buffer.strip())
+        if audio_bytes:
+            await ws.send_bytes(audio_bytes)
+
+    await ws.send_json({"type": "response_end", "text": response_text})
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     logger.info("Client connected")
+
+    cancel = asyncio.Event()
+    response_task: asyncio.Task | None = None
 
     try:
         while True:
@@ -98,38 +138,32 @@ async def websocket_endpoint(ws: WebSocket):
                 if not text:
                     continue
 
-                await ws.send_json({"type": "transcript", "text": text, "role": "user"})
+                if response_task and not response_task.done():
+                    cancel.set()
+                    await response_task
 
-                response_text = ""
-                async for chunk in pipeline.generate_response(text):
-                    response_text += chunk
-                    await ws.send_json({"type": "response_chunk", "text": chunk})
-
-                await ws.send_json({"type": "response_end", "text": response_text})
-
-                audio_bytes = await synthesize_speech(response_text)
-                if audio_bytes:
-                    await ws.send_bytes(audio_bytes)
+                cancel.clear()
+                response_task = asyncio.create_task(stream_response(ws, text, cancel))
 
             elif "text" in message:
                 data = json.loads(message["text"])
-                if data.get("type") == "config":
+                if data.get("type") == "interrupt":
+                    cancel.set()
+                    if response_task and not response_task.done():
+                        await response_task
+                    response_task = None
+                    logger.info("Response interrupted by user")
+                elif data.get("type") == "config":
                     logger.info(f"Client config: {data}")
                 elif data.get("type") == "text_input":
                     text = data.get("text", "").strip()
                     if text:
-                        await ws.send_json({"type": "transcript", "text": text, "role": "user"})
+                        if response_task and not response_task.done():
+                            cancel.set()
+                            await response_task
 
-                        response_text = ""
-                        async for chunk in pipeline.generate_response(text):
-                            response_text += chunk
-                            await ws.send_json({"type": "response_chunk", "text": chunk})
-
-                        await ws.send_json({"type": "response_end", "text": response_text})
-
-                        audio_bytes = await synthesize_speech(response_text)
-                        if audio_bytes:
-                            await ws.send_bytes(audio_bytes)
+                        cancel.clear()
+                        response_task = asyncio.create_task(stream_response(ws, text, cancel))
                 elif data.get("type") == "set_character":
                     char_id = data.get("character")
                     if char_id in characters:
@@ -150,6 +184,10 @@ async def websocket_endpoint(ws: WebSocket):
             await ws.close(code=1011)
         except RuntimeError:
             pass
+    finally:
+        cancel.set()
+        if response_task and not response_task.done():
+            await response_task
 
 
 async def synthesize_speech(text: str) -> bytes | None:

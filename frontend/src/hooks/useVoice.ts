@@ -24,6 +24,8 @@ interface UseVoiceReturn {
 const SILENCE_THRESHOLD = 0.01;
 const SILENCE_DURATION_MS = 1500;
 const SAMPLE_RATE = 16000;
+const INTERRUPT_THRESHOLD = 0.03;
+const INTERRUPT_FRAMES = 3;
 
 export function useVoice(): UseVoiceReturn {
   const textOnly = new URLSearchParams(window.location.search).has("text");
@@ -42,6 +44,24 @@ export function useVoice(): UseVoiceReturn {
   const isRecordingRef = useRef(false);
   const audioQueueRef = useRef<ArrayBuffer[]>([]);
   const isPlayingRef = useRef(false);
+  const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const interruptCountRef = useRef(0);
+
+  const interrupt = useCallback(() => {
+    if (currentSourceRef.current) {
+      currentSourceRef.current.onended = null;
+      currentSourceRef.current.stop();
+      currentSourceRef.current = null;
+    }
+    audioQueueRef.current = [];
+    isPlayingRef.current = false;
+    interruptCountRef.current = 0;
+    setListeningState("listening");
+
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "interrupt" }));
+    }
+  }, []);
 
   const playAudioQueue = useCallback(async () => {
     if (isPlayingRef.current || audioQueueRef.current.length === 0) return;
@@ -65,11 +85,16 @@ export function useVoice(): UseVoiceReturn {
       const source = ctx.createBufferSource();
       source.buffer = buffer;
       source.connect(ctx.destination);
+      currentSourceRef.current = source;
 
       await new Promise<void>((resolve) => {
         source.onended = () => resolve();
         source.start();
       });
+
+      currentSourceRef.current = null;
+
+      if (!isPlayingRef.current) return;
     }
 
     isPlayingRef.current = false;
@@ -172,7 +197,7 @@ export function useVoice(): UseVoiceReturn {
         };
 
         processor.onaudioprocess = (e) => {
-          if (!isRecordingRef.current || isPlayingRef.current) return;
+          if (!isRecordingRef.current) return;
 
           const input = e.inputBuffer.getChannelData(0);
           let sum = 0;
@@ -181,6 +206,18 @@ export function useVoice(): UseVoiceReturn {
           }
           const rms = Math.sqrt(sum / input.length);
           setAudioLevel(rms);
+
+          if (isPlayingRef.current) {
+            if (rms > INTERRUPT_THRESHOLD) {
+              interruptCountRef.current++;
+              if (interruptCountRef.current >= INTERRUPT_FRAMES) {
+                interrupt();
+              }
+            } else {
+              interruptCountRef.current = 0;
+            }
+            return;
+          }
 
           const int16 = new Int16Array(input.length);
           for (let i = 0; i < input.length; i++) {
@@ -212,7 +249,7 @@ export function useVoice(): UseVoiceReturn {
       setError(`Connection failed: ${msg}`);
       setConnectionState("disconnected");
     }
-  }, [sendAudioBuffer, playAudioQueue, textOnly]);
+  }, [sendAudioBuffer, playAudioQueue, textOnly, interrupt]);
 
   const disconnect = useCallback(() => {
     isRecordingRef.current = false;
@@ -238,6 +275,15 @@ export function useVoice(): UseVoiceReturn {
 
   const sendText = useCallback((text: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
+      if (isPlayingRef.current) {
+        if (currentSourceRef.current) {
+          currentSourceRef.current.onended = null;
+          currentSourceRef.current.stop();
+          currentSourceRef.current = null;
+        }
+        audioQueueRef.current = [];
+        isPlayingRef.current = false;
+      }
       wsRef.current.send(JSON.stringify({ type: "text_input", text }));
     }
   }, []);
