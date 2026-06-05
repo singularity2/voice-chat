@@ -129,12 +129,22 @@ This downloads the S2-Pro model (~4B params, 80+ languages, voice cloning).
 
 **Start the server:**
 
+### Linux/macOS
 ```bash
 python tools/api_server.py \
-  --llama-checkpoint-path checkpoints/s2-pro \
-  --decoder-checkpoint-path checkpoints/s2-pro/codec.pth \
-  --listen 0.0.0.0:8080 \
-  --compile
+ --llama-checkpoint-path checkpoints/s2-pro \
+ --decoder-checkpoint-path checkpoints/s2-pro/codec.pth \
+ --listen 0.0.0.0:8080 \
+ --compile
+```
+
+### Windows (PowerShell)
+```powershell
+python tools/api_server.py `
+ --llama-checkpoint-path checkpoints/s2-pro `
+ --decoder-checkpoint-path checkpoints/s2-pro/codec.pth \
+ --listen 0.0.0.0:8080 `
+ --compile
 ```
 
 The `--compile` flag enables kernel fusion for ~10x speedup (first request will be slow while it compiles). The server provides a web UI at `http://localhost:8080/ui` for testing.
