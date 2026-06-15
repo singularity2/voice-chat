@@ -22,7 +22,7 @@ interface UseVoiceReturn {
 }
 
 const SILENCE_THRESHOLD = 0.01;
-const SILENCE_DURATION_MS = 1500;
+const SILENCE_DURATION_MS = 600;
 const SAMPLE_RATE = 16000;
 const INTERRUPT_THRESHOLD = 0.03;
 const INTERRUPT_FRAMES = 3;
@@ -101,19 +101,10 @@ export function useVoice(): UseVoiceReturn {
     setListeningState("listening");
   }, []);
 
-  const sendAudioBuffer = useCallback(() => {
+  const sendAudioCommit = useCallback(() => {
     if (audioBufferRef.current.length === 0 || !wsRef.current) return;
-
-    const totalLength = audioBufferRef.current.reduce((sum, buf) => sum + buf.length, 0);
-    const combined = new Int16Array(totalLength);
-    let offset = 0;
-    for (const buf of audioBufferRef.current) {
-      combined.set(buf, offset);
-      offset += buf.length;
-    }
     audioBufferRef.current = [];
-
-    wsRef.current.send(combined.buffer);
+    wsRef.current.send(JSON.stringify({ type: "audio_commit" }));
     setListeningState("processing");
   }, []);
 
@@ -226,6 +217,9 @@ export function useVoice(): UseVoiceReturn {
 
           if (rms > SILENCE_THRESHOLD) {
             audioBufferRef.current.push(int16);
+            if (wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(int16.buffer);
+            }
 
             if (silenceTimerRef.current) {
               clearTimeout(silenceTimerRef.current);
@@ -234,7 +228,7 @@ export function useVoice(): UseVoiceReturn {
           } else {
             if (audioBufferRef.current.length > 0 && !silenceTimerRef.current) {
               silenceTimerRef.current = window.setTimeout(() => {
-                sendAudioBuffer();
+                sendAudioCommit();
                 silenceTimerRef.current = null;
               }, SILENCE_DURATION_MS);
             }
@@ -249,7 +243,7 @@ export function useVoice(): UseVoiceReturn {
       setError(`Connection failed: ${msg}`);
       setConnectionState("disconnected");
     }
-  }, [sendAudioBuffer, playAudioQueue, textOnly, interrupt]);
+  }, [sendAudioCommit, playAudioQueue, textOnly, interrupt]);
 
   const disconnect = useCallback(() => {
     isRecordingRef.current = false;

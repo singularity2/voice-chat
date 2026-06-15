@@ -81,37 +81,40 @@ async def shutdown():
     await mcp_manager.shutdown()
 
 
-SENTENCE_END = re.compile(r'(?<=[.!?…])\s|(?<=\n)')
+CLAUSE_BREAK = re.compile(r'(?<=[.!?…;:,\-])\s|(?<=\n)')
+MIN_CLAUSE_CHARS = 15
 
 
 async def stream_response(ws: WebSocket, user_text: str, cancel: asyncio.Event):
-    """Generate LLM response and stream TTS sentence-by-sentence."""
+    """Generate LLM response and stream TTS clause-by-clause for low latency."""
     await ws.send_json({"type": "transcript", "text": user_text, "role": "user"})
 
     response_text = ""
-    sentence_buffer = ""
+    clause_buffer = ""
 
     async for chunk in pipeline.generate_response(user_text):
         if cancel.is_set():
             break
         response_text += chunk
-        sentence_buffer += chunk
+        clause_buffer += chunk
         await ws.send_json({"type": "response_chunk", "text": chunk})
 
-        parts = SENTENCE_END.split(sentence_buffer)
+        parts = CLAUSE_BREAK.split(clause_buffer)
         if len(parts) > 1:
-            for sentence in parts[:-1]:
+            for clause in parts[:-1]:
                 if cancel.is_set():
                     break
-                sentence = sentence.strip()
-                if sentence:
-                    audio_bytes = await synthesize_speech(sentence)
+                clause = clause.strip()
+                if clause and len(clause) >= MIN_CLAUSE_CHARS:
+                    audio_bytes = await synthesize_speech(clause)
                     if audio_bytes:
                         await ws.send_bytes(audio_bytes)
-            sentence_buffer = parts[-1]
+                elif clause:
+                    parts[-1] = clause + " " + parts[-1]
+            clause_buffer = parts[-1]
 
-    if not cancel.is_set() and sentence_buffer.strip():
-        audio_bytes = await synthesize_speech(sentence_buffer.strip())
+    if not cancel.is_set() and clause_buffer.strip():
+        audio_bytes = await synthesize_speech(clause_buffer.strip())
         if audio_bytes:
             await ws.send_bytes(audio_bytes)
 
@@ -125,30 +128,39 @@ async def websocket_endpoint(ws: WebSocket):
 
     cancel = asyncio.Event()
     response_task: asyncio.Task | None = None
+    audio_chunks: list[bytes] = []
 
     try:
         while True:
             message = await ws.receive()
 
             if "bytes" in message:
-                audio_data = message["bytes"]
-                text = await asyncio.get_event_loop().run_in_executor(
-                    None, pipeline.transcribe, audio_data
-                )
-                if not text:
-                    continue
-
-                if response_task and not response_task.done():
-                    cancel.set()
-                    await response_task
-
-                cancel.clear()
-                response_task = asyncio.create_task(stream_response(ws, text, cancel))
+                audio_chunks.append(message["bytes"])
 
             elif "text" in message:
                 data = json.loads(message["text"])
-                if data.get("type") == "interrupt":
+                if data.get("type") == "audio_commit":
+                    if not audio_chunks:
+                        continue
+                    combined = b"".join(audio_chunks)
+                    audio_chunks.clear()
+
+                    text = await asyncio.get_event_loop().run_in_executor(
+                        None, pipeline.transcribe, combined
+                    )
+                    if not text:
+                        continue
+
+                    if response_task and not response_task.done():
+                        cancel.set()
+                        await response_task
+
+                    cancel.clear()
+                    response_task = asyncio.create_task(stream_response(ws, text, cancel))
+
+                elif data.get("type") == "interrupt":
                     cancel.set()
+                    audio_chunks.clear()
                     if response_task and not response_task.done():
                         await response_task
                     response_task = None
