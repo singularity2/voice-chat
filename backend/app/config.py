@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     kokoro_voice: str = "af_bella"
     fish_speech_url: str = "http://localhost:8080"
     fish_speech_voice: str = "default"
+    f5_voice: str = ""
+    f5_voices_dir: str = "./config/voices/f5"
 
     # MCP
     mcp_config_path: str = "./config/mcp.json"

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useVoice } from "./hooks/useVoice";
 import { VoiceOrb } from "./components/VoiceOrb";
 import { MessageList } from "./components/MessageList";
@@ -9,6 +9,12 @@ export default function App() {
   const { connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText, audioLevel, textOnly } =
     useVoice();
   const [inputText, setInputText] = useState("");
+
+  useEffect(() => {
+    if (textOnly && connectionState === "disconnected") {
+      connect();
+    }
+  }, [textOnly, connectionState, connect]);
 
   const handleOrbClick = () => {
     if (connectionState === "disconnected") {
@@ -59,9 +65,6 @@ export default function App() {
           </form>
         ) : (
           <VoiceOrb state={listeningState} audioLevel={audioLevel} onClick={handleOrbClick} />
-        )}
-        {textOnly && connectionState === "disconnected" && (
-          <button className="connect-button" onClick={connect}>Connect</button>
         )}
       </main>
     </div>

@@ -51,6 +51,24 @@ async def startup():
         _apply_character(settings.default_character)
         logger.info(f"Default character: {settings.default_character}")
 
+    needs_f5 = settings.tts_provider == "f5" or any(
+        c.get("tts_provider", settings.tts_provider) == "f5" for c in characters.values()
+    )
+    if needs_f5:
+        try:
+            from app.providers.tts.f5 import load_model, set_voice, list_voices
+
+            load_model()
+            voices = list_voices()
+            logger.info(f"F5-TTS voices available: {voices}")
+            default_voice = settings.f5_voice
+            if default_voice and default_voice in voices:
+                set_voice(default_voice)
+            elif voices:
+                set_voice(voices[0])
+        except ImportError:
+            logger.warning("f5-tts not installed — run: pip install f5-tts")
+
     needs_kokoro = settings.tts_provider == "kokoro" or any(
         c.get("tts_provider", settings.tts_provider) == "kokoro" for c in characters.values()
     )
@@ -209,6 +227,8 @@ async def synthesize_speech(text: str) -> bytes | None:
         return await _synthesize_openai(text)
     elif current_tts_provider == "fish_speech":
         return await _synthesize_fish_speech(text)
+    elif current_tts_provider == "f5":
+        return await _synthesize_f5(text)
     return None
 
 
@@ -278,6 +298,16 @@ def _wav_to_pcm_int16(wav_bytes: bytes, target_sample_rate: int = 24000) -> byte
     return (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
 
 
+async def _synthesize_f5(text: str) -> bytes | None:
+    from app.providers.tts.f5 import synthesize_sync
+
+    try:
+        return await asyncio.get_event_loop().run_in_executor(None, synthesize_sync, text)
+    except Exception as e:
+        logger.error(f"F5-TTS error: {e}")
+        return None
+
+
 async def _synthesize_fish_speech(text: str) -> bytes | None:
     try:
         import httpx
@@ -312,6 +342,10 @@ def _apply_character(char_id: str):
     current_tts_provider = char.get("tts_provider", settings.tts_provider)
     pipeline.conversation_history = [{"role": "system", "content": char["system_prompt"]}]
 
+    if current_tts_provider == "f5":
+        from app.providers.tts.f5 import set_voice
+        set_voice(current_voice)
+
 
 @app.get("/characters")
 async def get_characters():
@@ -339,27 +373,28 @@ async def set_character(char_id: str):
 @app.get("/voices")
 async def get_voices():
     voices = {}
+
+    # Kokoro voices
     try:
         from huggingface_hub import list_repo_tree
         files = list_repo_tree("hexgrad/Kokoro-82M", path_in_repo="voices")
+        kokoro_voices = []
         for f in files:
             name = f.rfilename.removeprefix("voices/").removesuffix(".pt")
-            prefix = name[:2]
-            lang_map = {
-                "af": "American Female", "am": "American Male",
-                "bf": "British Female", "bm": "British Male",
-                "ef": "Spanish Female", "em": "Spanish Male",
-                "ff": "French Female", "fm": "French Male",
-                "hf": "Hindi Female", "hm": "Hindi Male",
-                "if": "Italian Female", "im": "Italian Male",
-                "jf": "Japanese Female", "jm": "Japanese Male",
-                "pf": "Portuguese Female", "pm": "Portuguese Male",
-                "zf": "Chinese Female", "zm": "Chinese Male",
-            }
-            category = lang_map.get(prefix, "Other")
-            voices.setdefault(category, []).append(name)
+            kokoro_voices.append(name)
+        voices["kokoro"] = kokoro_voices
     except Exception as e:
-        logger.error(f"Failed to list voices: {e}")
+        logger.error(f"Failed to list Kokoro voices: {e}")
+
+    # F5-TTS voices
+    try:
+        from app.providers.tts.f5 import list_voices
+        f5_voices = list_voices()
+        if f5_voices:
+            voices["f5"] = f5_voices
+    except ImportError:
+        pass
+
     return {"voices": voices}
 
 

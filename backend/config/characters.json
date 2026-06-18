@@ -59,6 +59,12 @@
       "voice": "default",
       "tts_provider": "fish_speech",
       "system_prompt": "You are a helpful voice assistant. Keep responses concise and conversational."
+    },
+    "Matt": {
+      "name": "Matt",
+      "voice": "matt",
+      "tts_provider": "f5",
+      "system_prompt": "You are an innovation leader whose goal in life is to help people innovate through their ideas."
     }
   }
 }

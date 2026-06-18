@@ -6,6 +6,7 @@ export type ListeningState = "idle" | "listening" | "processing" | "speaking";
 interface Message {
   role: "user" | "assistant";
   text: string;
+  streaming?: boolean;
 }
 
 interface UseVoiceReturn {
@@ -38,6 +39,7 @@ export function useVoice(): UseVoiceReturn {
   const wsRef = useRef<WebSocket | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const playbackContextRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
   const audioBufferRef = useRef<Int16Array[]>([]);
@@ -68,8 +70,9 @@ export function useVoice(): UseVoiceReturn {
     isPlayingRef.current = true;
     setListeningState("speaking");
 
-    const ctx = audioContextRef.current;
+    const ctx = playbackContextRef.current;
     if (!ctx) return;
+    if (ctx.state === "suspended") await ctx.resume();
 
     while (audioQueueRef.current.length > 0) {
       const pcmData = audioQueueRef.current.shift()!;
@@ -133,8 +136,22 @@ export function useVoice(): UseVoiceReturn {
         const data = JSON.parse(event.data);
         if (data.type === "transcript") {
           setMessages((prev) => [...prev, { role: "user", text: data.text }]);
+        } else if (data.type === "response_chunk") {
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.role === "assistant" && last.streaming) {
+              return [...prev.slice(0, -1), { ...last, text: last.text + data.text }];
+            }
+            return [...prev, { role: "assistant", text: data.text, streaming: true }];
+          });
         } else if (data.type === "response_end") {
-          setMessages((prev) => [...prev, { role: "assistant", text: data.text }]);
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.role === "assistant" && last.streaming) {
+              return [...prev.slice(0, -1), { role: "assistant", text: data.text }];
+            }
+            return [...prev, { role: "assistant", text: data.text }];
+          });
         }
       };
 
@@ -152,6 +169,7 @@ export function useVoice(): UseVoiceReturn {
 
           const ctx = new AudioContext({ sampleRate: 24000 });
           audioContextRef.current = ctx;
+          playbackContextRef.current = ctx;
         };
       } else {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -175,6 +193,9 @@ export function useVoice(): UseVoiceReturn {
 
         const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
         audioContextRef.current = ctx;
+
+        const playbackCtx = new AudioContext({ sampleRate: 24000 });
+        playbackContextRef.current = playbackCtx;
 
         const source = ctx.createMediaStreamSource(stream);
         const processor = ctx.createScriptProcessor(4096, 1, 1);
@@ -251,6 +272,9 @@ export function useVoice(): UseVoiceReturn {
     processorRef.current?.disconnect();
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     audioContextRef.current?.close();
+    if (playbackContextRef.current && playbackContextRef.current !== audioContextRef.current) {
+      playbackContextRef.current.close();
+    }
     setConnectionState("disconnected");
     setListeningState("idle");
   }, []);

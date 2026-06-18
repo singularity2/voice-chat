@@ -85,6 +85,11 @@
   flex-direction: column;
   gap: 1rem;
   padding-bottom: 2rem;
+  scrollbar-width: none;
+}
+
+.messages::-webkit-scrollbar {
+  display: none;
 }
 
 .messages-empty {
@@ -230,4 +235,16 @@
 .connect-button:hover {
   border-color: #4f46e5;
   background: #1e1b4b;
+}
+
+.streaming-cursor::after {
+  content: "\25CF";
+  animation: blink 1s steps(2) infinite;
+  margin-left: 2px;
+  opacity: 0.7;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 0; }
+  50% { opacity: 0.7; }
 }
