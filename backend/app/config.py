@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     kokoro_voice: str = "af_bella"
     fish_speech_url: str = "http://localhost:8080"
     fish_speech_voice: str = "default"
+    # Directory holding Fish Speech voice-clone reference audio for characters with reference_audio set.
+    fish_speech_voices_dir: str = "./config/voices/fish"
+    # Max seconds the startup warmup synthesis may take before logging a slow/CPU warning.
+    fish_speech_warmup_max_seconds: float = 3.0
     f5_voice: str = ""
     f5_voices_dir: str = "./config/voices/f5"
 

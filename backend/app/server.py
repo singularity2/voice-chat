@@ -1,6 +1,7 @@
 """WebSocket server — handles audio streaming between client and voice pipeline."""
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -30,6 +31,8 @@ pipeline = VoicePipeline(mcp_manager)
 characters: dict = {}
 current_voice: str = settings.kokoro_voice
 current_tts_provider: str = settings.tts_provider
+# Inline Fish Speech voice-clone reference for the active character: {"audio": <base64>, "text": <transcript>} or None.
+current_reference: dict | None = None
 
 
 kokoro_pipeline = None
@@ -91,6 +94,12 @@ async def startup():
         except ImportError:
             logger.warning("Kokoro not installed")
 
+    needs_fish_speech = settings.tts_provider == "fish_speech" or any(
+        c.get("tts_provider", settings.tts_provider) == "fish_speech" for c in characters.values()
+    )
+    if needs_fish_speech:
+        await _check_fish_speech_device()
+
     logger.info(f"Server ready on {settings.host}:{settings.port}")
 
 
@@ -110,31 +119,40 @@ async def stream_response(ws: WebSocket, user_text: str, cancel: asyncio.Event):
     response_text = ""
     clause_buffer = ""
 
-    async for chunk in pipeline.generate_response(user_text):
-        if cancel.is_set():
-            break
-        response_text += chunk
-        clause_buffer += chunk
-        await ws.send_json({"type": "response_chunk", "text": chunk})
+    try:
+        async for chunk in pipeline.generate_response(user_text):
+            if cancel.is_set():
+                break
+            response_text += chunk
+            clause_buffer += chunk
+            await ws.send_json({"type": "response_chunk", "text": chunk})
 
-        parts = CLAUSE_BREAK.split(clause_buffer)
-        if len(parts) > 1:
-            for clause in parts[:-1]:
-                if cancel.is_set():
-                    break
-                clause = clause.strip()
-                if clause and len(clause) >= MIN_CLAUSE_CHARS:
-                    audio_bytes = await synthesize_speech(clause)
-                    if audio_bytes:
-                        await ws.send_bytes(audio_bytes)
-                elif clause:
-                    parts[-1] = clause + " " + parts[-1]
-            clause_buffer = parts[-1]
+            parts = CLAUSE_BREAK.split(clause_buffer)
+            if len(parts) > 1:
+                for clause in parts[:-1]:
+                    if cancel.is_set():
+                        break
+                    clause = clause.strip()
+                    if clause and len(clause) >= MIN_CLAUSE_CHARS:
+                        audio_bytes = await synthesize_speech(clause)
+                        if audio_bytes:
+                            await ws.send_bytes(audio_bytes)
+                    elif clause:
+                        parts[-1] = clause + " " + parts[-1]
+                clause_buffer = parts[-1]
 
-    if not cancel.is_set() and clause_buffer.strip():
-        audio_bytes = await synthesize_speech(clause_buffer.strip())
-        if audio_bytes:
-            await ws.send_bytes(audio_bytes)
+        if not cancel.is_set() and clause_buffer.strip():
+            audio_bytes = await synthesize_speech(clause_buffer.strip())
+            if audio_bytes:
+                await ws.send_bytes(audio_bytes)
+    except (WebSocketDisconnect, RuntimeError):
+        raise
+    except Exception as e:
+        logger.error(f"Response generation failed: {e}", exc_info=True)
+        try:
+            await ws.send_json({"type": "error", "text": f"Response generation failed: {e}"})
+        except (WebSocketDisconnect, RuntimeError):
+            pass
 
     await ws.send_json({"type": "response_end", "text": response_text})
 
@@ -308,6 +326,38 @@ async def _synthesize_f5(text: str) -> bytes | None:
         return None
 
 
+async def _check_fish_speech_device() -> None:
+    """Timed warmup synthesis to detect a slow (likely CPU-bound) Fish Speech server.
+
+    Does not fall back to another provider — only logs a prominent warning so the
+    provider can be removed if it isn't fast enough.
+    """
+    import time
+
+    warmup_text = "Warming up the speech engine."
+    start = time.perf_counter()
+    audio = await _synthesize_fish_speech(warmup_text)
+    elapsed = time.perf_counter() - start
+
+    if audio is None:
+        logger.warning(
+            f"Fish Speech warmup failed — server unreachable at {settings.fish_speech_url}. "
+            "Speech will be silent for this provider until it is reachable."
+        )
+        return
+
+    if elapsed > settings.fish_speech_warmup_max_seconds:
+        logger.warning(
+            f"Fish Speech warmup took {elapsed:.1f}s for a short phrase "
+            f"(threshold {settings.fish_speech_warmup_max_seconds:.1f}s). "
+            "This is far too slow for real-time and usually means the Fish Speech "
+            "server is running on CPU (check its logs for 'CUDA is not available'). "
+            "Fix its torch/CUDA install or remove the fish_speech provider."
+        )
+    else:
+        logger.info(f"Fish Speech warmup OK ({elapsed:.2f}s)")
+
+
 async def _synthesize_fish_speech(text: str) -> bytes | None:
     try:
         import httpx
@@ -319,7 +369,12 @@ async def _synthesize_fish_speech(text: str) -> bytes | None:
             "chunk_length": 200,
             "streaming": False,
         }
-        if voice and voice != "default":
+        if current_reference and current_tts_provider == "fish_speech":
+            # Inline voice cloning: send the reference audio + transcript directly.
+            # use_memory_cache lets the server reuse the encoded reference across clauses.
+            payload["references"] = [current_reference]
+            payload["use_memory_cache"] = "on"
+        elif voice and voice != "default":
             payload["reference_id"] = voice
 
         async with httpx.AsyncClient() as client:
@@ -335,12 +390,50 @@ async def _synthesize_fish_speech(text: str) -> bytes | None:
         return None
 
 
+def _resolve_reference_path(p: str) -> Path:
+    path = Path(p)
+    if path.is_absolute() or path.exists():
+        return path
+    return Path(settings.fish_speech_voices_dir) / p
+
+
+def _load_fish_reference(char: dict) -> dict | None:
+    """Build an inline Fish Speech clone reference from a character's audio sample + transcript.
+
+    Returns {"audio": <base64>, "text": <transcript>} or None to fall back to reference_id/default.
+    """
+    audio_path = char.get("reference_audio")
+    text = char.get("reference_text")
+    if not audio_path or not text:
+        return None
+
+    path = _resolve_reference_path(audio_path)
+    if not path.exists():
+        logger.warning(
+            f"Fish reference audio not found: {path} — falling back to reference_id/default"
+        )
+        return None
+
+    try:
+        audio_b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+    except Exception as e:
+        logger.error(f"Failed to read Fish reference audio {path}: {e}")
+        return None
+
+    logger.info(f"Loaded Fish voice-clone reference from {path}")
+    return {"audio": audio_b64, "text": text}
+
+
 def _apply_character(char_id: str):
-    global current_voice, current_tts_provider
+    global current_voice, current_tts_provider, current_reference
     char = characters[char_id]
     current_voice = char["voice"]
     current_tts_provider = char.get("tts_provider", settings.tts_provider)
     pipeline.conversation_history = [{"role": "system", "content": char["system_prompt"]}]
+
+    current_reference = (
+        _load_fish_reference(char) if current_tts_provider == "fish_speech" else None
+    )
 
     if current_tts_provider == "f5":
         from app.providers.tts.f5 import set_voice

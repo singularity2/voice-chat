@@ -152,6 +152,8 @@ export function useVoice(): UseVoiceReturn {
             }
             return [...prev, { role: "assistant", text: data.text }];
           });
+        } else if (data.type === "error") {
+          setError(data.text);
         }
       };
 

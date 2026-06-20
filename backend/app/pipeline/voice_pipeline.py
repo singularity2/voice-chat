@@ -1,4 +1,8 @@
-"""Voice pipeline using Pipecat — wires STT → LLM (with MCP tools) → TTS."""
+"""Voice pipeline: wires STT → LLM (with MCP tools) → TTS.
+
+Hand-rolled orchestration (no Pipecat/LiveKit); the turn loop and barge-in live
+in app/server.py's WebSocket handler.
+"""
 
 import json
 import logging

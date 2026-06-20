@@ -58,6 +58,8 @@
       "name": "Fish Clone",
       "voice": "default",
       "tts_provider": "fish_speech",
+      "reference_audio": "my_voice.wav",
+      "reference_text": "Replace this with the exact transcript of my_voice.wav, word for word.",
       "system_prompt": "You are a helpful voice assistant. Keep responses concise and conversational."
     },
     "Matt": {
