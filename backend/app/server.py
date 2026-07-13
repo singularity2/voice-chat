@@ -29,7 +29,14 @@ mcp_manager = MCPManager()
 pipeline = VoicePipeline(mcp_manager)
 
 characters: dict = {}
-current_voice: str = settings.kokoro_voice
+def _default_voice() -> str:
+    if settings.tts_provider == "groq":
+        return settings.groq_tts_voice
+    if settings.tts_provider == "openai":
+        return "alloy"
+    return settings.kokoro_voice
+
+current_voice: str = _default_voice()
 current_tts_provider: str = settings.tts_provider
 # Inline Fish Speech voice-clone reference for the active character: {"audio": <base64>, "text": <transcript>} or None.
 current_reference: dict | None = None
@@ -59,16 +66,9 @@ async def startup():
     )
     if needs_f5:
         try:
-            from app.providers.tts.f5 import load_model, set_voice, list_voices
-
-            load_model()
+            from app.providers.tts.f5 import list_voices
             voices = list_voices()
-            logger.info(f"F5-TTS voices available: {voices}")
-            default_voice = settings.f5_voice
-            if default_voice and default_voice in voices:
-                set_voice(default_voice)
-            elif voices:
-                set_voice(voices[0])
+            logger.info(f"F5-TTS voices available: {voices} (model loads on first use)")
         except ImportError:
             logger.warning("f5-tts not installed — run: pip install f5-tts")
 
@@ -77,7 +77,9 @@ async def startup():
     )
     if needs_kokoro:
         try:
+            logger.info("Kokoro: importing torch...")
             import torch
+            logger.info("Kokoro: importing KPipeline...")
             from kokoro import KPipeline
 
             if torch.cuda.is_available():
@@ -87,7 +89,9 @@ async def startup():
             else:
                 device = "cpu"
 
+            logger.info(f"Kokoro: creating pipeline on {device}...")
             kokoro_pipeline = KPipeline(lang_code="a", device=device)
+            logger.info("Kokoro: running warmup...")
             for _, _, _ in kokoro_pipeline("ready", voice=settings.kokoro_voice):
                 pass
             logger.info(f"Kokoro TTS pre-loaded on {device}")
@@ -181,9 +185,7 @@ async def websocket_endpoint(ws: WebSocket):
                     combined = b"".join(audio_chunks)
                     audio_chunks.clear()
 
-                    text = await asyncio.get_event_loop().run_in_executor(
-                        None, pipeline.transcribe, combined
-                    )
+                    text = await pipeline.transcribe(combined)
                     if not text:
                         continue
 
@@ -247,6 +249,8 @@ async def synthesize_speech(text: str) -> bytes | None:
         return await _synthesize_fish_speech(text)
     elif current_tts_provider == "f5":
         return await _synthesize_f5(text)
+    elif current_tts_provider == "groq":
+        return await _synthesize_groq(text)
     return None
 
 
@@ -292,6 +296,23 @@ async def _synthesize_openai(text: str) -> bytes | None:
         return response.content
     except Exception as e:
         logger.error(f"OpenAI TTS error: {e}")
+        return None
+
+
+async def _synthesize_groq(text: str) -> bytes | None:
+    try:
+        from groq import AsyncGroq
+
+        client = AsyncGroq(api_key=settings.groq_api_key)
+        response = await client.audio.speech.create(
+            model=settings.groq_tts_model,
+            voice=current_voice,
+            input=text,
+            response_format="wav",
+        )
+        return _wav_to_pcm_int16(await response.read())
+    except Exception as e:
+        logger.error(f"Groq TTS error: {e}")
         return None
 
 

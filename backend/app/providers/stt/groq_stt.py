@@ -1,0 +1,43 @@
+"""Groq STT provider — uses Groq's hosted Whisper API."""
+
+import logging
+
+from groq import AsyncGroq
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+_client: AsyncGroq | None = None
+
+
+def get_client() -> AsyncGroq:
+    global _client
+    if _client is None:
+        if not settings.groq_api_key:
+            raise RuntimeError("GROQ_API_KEY not set")
+        _client = AsyncGroq(api_key=settings.groq_api_key)
+    return _client
+
+
+async def transcribe(audio_data: bytes, sample_rate: int = 16000) -> str:
+    client = get_client()
+    # Groq expects a file-like object; wrap bytes as a WAV buffer
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)  # int16
+        wf.setframerate(sample_rate)
+        wf.writeframes(audio_data)
+    buf.seek(0)
+    buf.name = "audio.wav"
+
+    transcription = await client.audio.transcriptions.create(
+        file=buf,
+        model=settings.groq_stt_model,
+        language="en",
+    )
+    return transcription.text.strip()
