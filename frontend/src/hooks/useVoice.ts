@@ -44,7 +44,7 @@ export function useVoice(): UseVoiceReturn {
   const silenceTimerRef = useRef<number | null>(null);
   const audioBufferRef = useRef<Int16Array[]>([]);
   const isRecordingRef = useRef(false);
-  const audioQueueRef = useRef<ArrayBuffer[]>([]);
+  const audioQueueRef = useRef<Promise<ArrayBuffer>[]>([]);
   const isPlayingRef = useRef(false);
   const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const interruptCountRef = useRef(0);
@@ -75,7 +75,7 @@ export function useVoice(): UseVoiceReturn {
     if (ctx.state === "suspended") await ctx.resume();
 
     while (audioQueueRef.current.length > 0) {
-      const pcmData = audioQueueRef.current.shift()!;
+      const pcmData = await audioQueueRef.current.shift()!;
       const int16 = new Int16Array(pcmData);
       const float32 = new Float32Array(int16.length);
       for (let i = 0; i < int16.length; i++) {
@@ -126,10 +126,8 @@ export function useVoice(): UseVoiceReturn {
 
       ws.onmessage = (event) => {
         if (event.data instanceof Blob) {
-          event.data.arrayBuffer().then((buf) => {
-            audioQueueRef.current.push(buf);
-            playAudioQueue();
-          });
+          audioQueueRef.current.push(event.data.arrayBuffer());
+          playAudioQueue();
           return;
         }
 
@@ -180,6 +178,19 @@ export function useVoice(): UseVoiceReturn {
           return;
         }
 
+        // Register onopen before awaiting mic permission — the WebSocket can
+        // connect while the browser permission prompt is open, and onopen fires
+        // immediately on assignment if the socket is already OPEN.
+        let micStream: MediaStream | null = null;
+        ws.onopen = () => {
+          if (micStream) {
+            setConnectionState("connected");
+            setListeningState("listening");
+            setError(null);
+            isRecordingRef.current = true;
+          }
+        };
+
         const devices = await navigator.mediaDevices.enumerateDevices();
         const hasMic = devices.some((d) => d.kind === "audioinput");
         if (!hasMic) {
@@ -191,6 +202,7 @@ export function useVoice(): UseVoiceReturn {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: { channelCount: 1, echoCancellation: true },
         });
+        micStream = stream;
         mediaStreamRef.current = stream;
 
         const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
@@ -203,12 +215,13 @@ export function useVoice(): UseVoiceReturn {
         const processor = ctx.createScriptProcessor(4096, 1, 1);
         processorRef.current = processor;
 
-        ws.onopen = () => {
+        // If the socket opened while we were waiting for mic permission, connect now.
+        if (ws.readyState === WebSocket.OPEN) {
           setConnectionState("connected");
           setListeningState("listening");
           setError(null);
           isRecordingRef.current = true;
-        };
+        }
 
         processor.onaudioprocess = (e) => {
           if (!isRecordingRef.current) return;

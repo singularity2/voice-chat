@@ -43,6 +43,9 @@ current_reference: dict | None = None
 
 
 kokoro_pipeline = None
+_groq_client = None
+# Groq TTS rate-limits to ~1 concurrent request; serialize to avoid 429s.
+_groq_tts_sem = asyncio.Semaphore(1)
 
 
 @app.on_event("startup")
@@ -133,17 +136,20 @@ async def stream_response(ws: WebSocket, user_text: str, cancel: asyncio.Event):
 
             parts = CLAUSE_BREAK.split(clause_buffer)
             if len(parts) > 1:
+                pending = ""
                 for clause in parts[:-1]:
                     if cancel.is_set():
                         break
                     clause = clause.strip()
-                    if clause and len(clause) >= MIN_CLAUSE_CHARS:
-                        audio_bytes = await synthesize_speech(clause)
+                    if not clause:
+                        continue
+                    pending = (pending + " " + clause).strip() if pending else clause
+                    if len(pending) >= MIN_CLAUSE_CHARS:
+                        audio_bytes = await synthesize_speech(pending)
                         if audio_bytes:
                             await ws.send_bytes(audio_bytes)
-                    elif clause:
-                        parts[-1] = clause + " " + parts[-1]
-                clause_buffer = parts[-1]
+                        pending = ""
+                clause_buffer = (pending + " " + parts[-1]).strip() if pending else parts[-1]
 
         if not cancel.is_set() and clause_buffer.strip():
             audio_bytes = await synthesize_speech(clause_buffer.strip())
@@ -299,18 +305,25 @@ async def _synthesize_openai(text: str) -> bytes | None:
         return None
 
 
+def _get_groq_client():
+    global _groq_client
+    if _groq_client is None:
+        from groq import AsyncGroq
+        _groq_client = AsyncGroq(api_key=settings.groq_api_key)
+    return _groq_client
+
+
 async def _synthesize_groq(text: str) -> bytes | None:
     try:
-        from groq import AsyncGroq
-
-        client = AsyncGroq(api_key=settings.groq_api_key)
-        response = await client.audio.speech.create(
-            model=settings.groq_tts_model,
-            voice=current_voice,
-            input=text,
-            response_format="wav",
-        )
-        return _wav_to_pcm_int16(await response.read())
+        async with _groq_tts_sem:
+            client = _get_groq_client()
+            response = await client.audio.speech.create(
+                model=settings.groq_tts_model,
+                voice=current_voice,
+                input=text,
+                response_format="wav",
+            )
+            return _wav_to_pcm_int16(await response.read())
     except Exception as e:
         logger.error(f"Groq TTS error: {e}")
         return None
