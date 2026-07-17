@@ -17,6 +17,12 @@
   font-weight: 500;
 }
 
+.header .logo {
+  height: 32px;
+  width: auto;
+  display: block;
+}
+
 .header-controls {
   display: flex;
   align-items: center;
@@ -41,6 +47,95 @@
 .character-select:focus {
   border-color: #4f46e5;
   box-shadow: 0 0 0 2px #4f46e522;
+}
+
+.settings-menu {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.gear-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #1a1a2e;
+  color: #b0b0c0;
+  border: 1px solid #2a2a4e;
+  border-radius: 8px;
+  padding: 0.35rem;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, transform 0.3s;
+}
+
+.gear-button:hover {
+  color: #e0e0e0;
+  border-color: #4f46e5;
+  transform: rotate(45deg);
+}
+
+.settings-popover {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  background: #12121f;
+  border: 1px solid #2a2a4e;
+  border-radius: 10px;
+  padding: 0.75rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  min-width: 160px;
+}
+
+.settings-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #888;
+}
+
+.settings-popover .character-select {
+  width: 100%;
+}
+
+.brightidea-login {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid #2a2a4e;
+}
+
+.bi-button {
+  background: #4f46e5;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: background 0.15s, opacity 0.15s;
+}
+
+.bi-button:hover:not(:disabled) {
+  background: #4338ca;
+}
+
+.bi-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.bi-logout {
+  background: #1a1a2e;
+  border: 1px solid #2a2a4e;
+}
+
+.bi-logout:hover:not(:disabled) {
+  background: #24243e;
 }
 
 .status {

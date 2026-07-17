@@ -1,64 +1,28 @@
 {
   "characters": {
     "tara_groq": {
-      "name": "Tara Groq",
-      "voice": "tara",
+      "name": "Autumn Groq",
+      "voice": "autumn",
       "tts_provider": "groq",
-      "system_prompt": "You are Tara, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
+      "system_prompt": "You are Autumn, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
     },
     "leah_groq": {
-      "name": "Leah Groq",
-      "voice": "leah",
+      "name": "Diana Groq",
+      "voice": "diana",
       "tts_provider": "groq",
-      "system_prompt": "You are Leah, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
+      "system_prompt": "You are Diana, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
     },
     "jessica_groq": {
-      "name": "Jessica Groq",
-      "voice": "jessica",
+      "name": "Daniel Groq",
+      "voice": "daniel",
       "tts_provider": "groq",
-      "system_prompt": "You are Jessica, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
+      "system_prompt": "You are Daniel, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
     },
     "mia_groq": {
-      "name": "Mia Groq",
-      "voice": "mia",
+      "name": "Troy Groq",
+      "voice": "troy",
       "tts_provider": "groq",
-      "system_prompt": "You are Mia, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
-    },
-    "zoe_groq": {
-      "name": "Zoe Groq",
-      "voice": "zoe",
-      "tts_provider": "groq",
-      "system_prompt": "You are Zoe, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
-    },
-    "zac_groq": {
-      "name": "Zac Groq",
-      "voice": "zac",
-      "tts_provider": "groq",
-      "system_prompt": "You are Zac, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
-    },
-    "leo_groq": {
-      "name": "Leo Groq",
-      "voice": "leo",
-      "tts_provider": "groq",
-      "system_prompt": "You are Leo, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
-    },
-    "dan_groq": {
-      "name": "Dan Groq",
-      "voice": "dan",
-      "tts_provider": "groq",
-      "system_prompt": "You are Dan, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
-    },
-    "drew_groq": {
-      "name": "Drew Groq",
-      "voice": "drew",
-      "tts_provider": "groq",
-      "system_prompt": "You are Drew, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
-    },
-    "will_groq": {
-      "name": "Will Groq",
-      "voice": "will",
-      "tts_provider": "groq",
-      "system_prompt": "You are Will, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
+      "system_prompt": "You are Troy, a warm and friendly voice assistant. You're helpful, upbeat, and keep responses concise and conversational."
     },
     "austin_groq": {
       "name": "Austin Groq",

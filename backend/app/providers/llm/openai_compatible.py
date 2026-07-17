@@ -20,6 +20,11 @@ PROVIDER_CONFIGS = {
         "model_field": "openai_model",
         "base_url_field": "openai_base_url",
     },
+    "groq": {
+        "api_key_field": "groq_api_key",
+        "model_field": "groq_model",
+        "base_url": "https://api.groq.com/openai/v1",
+    },
 }
 
 

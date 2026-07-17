@@ -22,6 +22,9 @@ export default defineConfig({
       "/characters": {
         target: "http://localhost:8765",
       },
+      "/oauth": {
+        target: "http://localhost:8765",
+      },
     },
   },
 });

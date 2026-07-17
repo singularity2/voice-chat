@@ -20,7 +20,7 @@ export function MessageList({ messages }: MessageListProps) {
   if (messages.length === 0) {
     return (
       <div className="messages-empty">
-        <p>Start speaking to begin a conversation</p>
+        <p>Click the button to start talking</p>
       </div>
     );
   }

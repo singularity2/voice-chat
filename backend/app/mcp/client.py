@@ -72,8 +72,30 @@ class MCPManager:
     async def call_tool(self, namespaced_name: str, arguments: dict) -> str:
         server_name, tool_name = namespaced_name.split("__", 1)
         session = self.sessions[server_name]
+        logger.info("MCP tool call: %s.%s args=%s", server_name, tool_name, arguments)
         result = await session.call_tool(tool_name, arguments)
-        return result.content[0].text if result.content else ""
+        parts = [
+            b.text if getattr(b, "text", None) is not None else f"[{getattr(b, 'type', 'non-text')} content]"
+            for b in (result.content or [])
+        ]
+        combined = "\n".join(parts)
+        if getattr(result, "isError", False):
+            logger.warning(
+                "MCP tool %s.%s returned isError=True; content=%r",
+                server_name,
+                tool_name,
+                combined,
+            )
+        else:
+            logger.info(
+                "MCP tool %s.%s ok: %d blocks, %d chars; content=%r",
+                server_name,
+                tool_name,
+                len(result.content or []),
+                len(combined),
+                combined,
+            )
+        return combined
 
     async def shutdown(self):
         try:

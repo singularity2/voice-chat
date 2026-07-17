@@ -4,6 +4,7 @@ Hand-rolled orchestration (no Pipecat/LiveKit); the turn loop and barge-in live
 in app/server.py's WebSocket handler.
 """
 
+import asyncio
 import json
 import logging
 from typing import AsyncIterator
@@ -24,12 +25,15 @@ class VoicePipeline:
         self.whisper: WhisperModel | None = None
         self.llm_client = None
         self.llm_model = None
-        self.conversation_history: list[dict] = []
+        self._tools_provider = None
 
     async def start(self):
-        from app.providers.stt.whisper import create_whisper_model
-
-        self.whisper = create_whisper_model()
+        if settings.stt_provider == "whisper":
+            from app.providers.stt.whisper import create_whisper_model
+            self.whisper = create_whisper_model()
+        elif settings.stt_provider == "groq":
+            from app.providers.stt import groq_stt  # lazy-validates API key on first call
+            logger.info("STT provider: Groq")
 
         if settings.llm_provider == "anthropic":
             import anthropic
@@ -47,38 +51,50 @@ class VoicePipeline:
                 self.llm_client = None
                 self.llm_model = settings.llm_provider
 
-        self.conversation_history = [{"role": "system", "content": settings.system_prompt}]
         logger.info(
             f"Pipeline started: STT={settings.stt_provider}, "
             f"LLM={settings.llm_provider}/{self.llm_model}, "
             f"TTS={settings.tts_provider}"
         )
 
-    def transcribe(self, audio_data: bytes, sample_rate: int = 16000) -> str:
+    @staticmethod
+    def new_history() -> list[dict]:
+        """Build a fresh conversation history for a new session."""
+        return [{"role": "system", "content": settings.system_prompt}]
+
+    async def transcribe(self, audio_data: bytes, sample_rate: int = 16000) -> str:
+        if settings.stt_provider == "groq":
+            from app.providers.stt.groq_stt import transcribe as groq_transcribe
+            return await groq_transcribe(audio_data, sample_rate)
+
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self._transcribe_whisper, audio_data)
+
+    def _transcribe_whisper(self, audio_data: bytes) -> str:
         audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
         segments, _ = self.whisper.transcribe(audio_array, language="en")
-        text = " ".join(seg.text for seg in segments).strip()
-        return text
+        return " ".join(seg.text for seg in segments).strip()
 
-    async def generate_response(self, user_text: str) -> AsyncIterator[str]:
+    async def generate_response(self, user_text: str, history: list[dict], tools_provider=None) -> AsyncIterator[str]:
         if not self.llm_client:
             yield "[LLM not configured — set API key in .env]"
             return
 
-        self.conversation_history.append({"role": "user", "content": user_text})
-        tools = self.mcp.get_tools_for_llm()
+        history.append({"role": "user", "content": user_text})
+        self._tools_provider = tools_provider
+        tools = tools_provider.get_tools() if tools_provider else None
 
         if settings.llm_provider == "anthropic":
-            async for chunk in self._generate_anthropic(tools):
+            async for chunk in self._generate_anthropic(history, tools):
                 yield chunk
         else:
-            async for chunk in self._generate_openai_compatible(tools):
+            async for chunk in self._generate_openai_compatible(history, tools):
                 yield chunk
 
-    async def _generate_openai_compatible(self, tools: list[dict] | None) -> AsyncIterator[str]:
+    async def _generate_openai_compatible(self, history: list[dict], tools: list[dict] | None) -> AsyncIterator[str]:
         kwargs = {
             "model": self.llm_model,
-            "messages": self.conversation_history,
+            "messages": history,
             "stream": True,
         }
         if tools:
@@ -120,31 +136,34 @@ class VoicePipeline:
                 }
                 for tc in tool_calls_buffer.values()
             ]}
-            self.conversation_history.append(assistant_msg)
+            history.append(assistant_msg)
 
             for tc in tool_calls_buffer.values():
                 try:
                     args = json.loads(tc["arguments"]) if tc["arguments"] else {}
-                    result = await self.mcp.call_tool(tc["name"], args)
+                    result = await self._tools_provider.call_tool(tc["name"], args)
                 except Exception as e:
                     result = f"Error calling tool: {e}"
 
-                self.conversation_history.append({
+                history.append({
                     "role": "tool",
                     "tool_call_id": tc["id"],
                     "content": result,
                 })
 
-            async for chunk in self._generate_openai_compatible(tools=None):
+            async for chunk in self._generate_openai_compatible(history, tools=None):
                 yield chunk
         else:
-            self.conversation_history.append({"role": "assistant", "content": full_response})
+            history.append({"role": "assistant", "content": full_response})
 
-    async def _generate_anthropic(self, tools: list[dict] | None) -> AsyncIterator[str]:
+    async def _generate_anthropic(self, history: list[dict], tools: list[dict] | None) -> AsyncIterator[str]:
         import anthropic
 
-        messages = [m for m in self.conversation_history if m["role"] != "system"]
-        system_prompt = settings.system_prompt
+        messages = [m for m in history if m["role"] != "system"]
+        system_prompt = next(
+            (m["content"] for m in history if m["role"] == "system"),
+            settings.system_prompt,
+        )
 
         kwargs = {
             "model": self.llm_model,
@@ -168,4 +187,4 @@ class VoicePipeline:
                 full_response += text
                 yield text
 
-        self.conversation_history.append({"role": "assistant", "content": full_response})
+        history.append({"role": "assistant", "content": full_response})

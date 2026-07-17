@@ -156,17 +156,19 @@ Set `FISH_SPEECH_URL=http://localhost:8080` in your `.env`.
 ### Access
 
 - **Same machine:** https://localhost:3000
-- **Other devices on network:** https://<your-ip>:3000 (accept the self-signed cert warning)
+- **Other devices on network:** https://\<your-ip\>:3000 (accept the self-signed cert warning)
 
-For network access, generate HTTPS certs first:
+`scripts/dev.sh` auto-detects your local IP and regenerates the SSL cert as needed. If you start the frontend manually (`npm run dev`), generate the cert first:
 
 ```bash
 cd frontend
 mkdir -p certs
+LOCAL_IP=$(ip route get 1.0.0.0 | awk '/src/{print $NF; exit}')   # Linux
+# LOCAL_IP=$(ipconfig getifaddr en0)                               # macOS
 openssl req -x509 -newkey rsa:2048 \
   -keyout certs/key.pem -out certs/cert.pem \
   -days 365 -nodes -subj "/CN=voice-assistant" \
-  -addext "subjectAltName=IP:<your-ip>,DNS:localhost"
+  -addext "subjectAltName=IP:${LOCAL_IP},DNS:localhost"
 ```
 
 ## Configuration

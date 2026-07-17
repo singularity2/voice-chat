@@ -7,3 +7,13 @@ node_modules/
 .vite/
 certs/
 .venv/
+
+# Persistent daily API usage counters
+data/
+
+# Application logs
+logs/
+
+# Editor backup/undo files
+*~
+*.un~

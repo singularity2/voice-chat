@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useVoice } from "./hooks/useVoice";
 import { VoiceOrb } from "./components/VoiceOrb";
 import { MessageList } from "./components/MessageList";
-import { CharacterSelect } from "./components/CharacterSelect";
+import { SettingsMenu } from "./components/SettingsMenu";
 import "./App.css";
 
 export default function App() {
@@ -39,10 +39,13 @@ export default function App() {
   return (
     <div className="app">
       <header className="header">
-        <h1>Voice Assistant</h1>
+        <img
+          className="logo"
+          src="https://www.brightidea.com/wp-content/uploads/Brightidea-logo-nav.svg"
+          alt="Brightidea"
+        />
         <div className="header-controls">
-          <CharacterSelect onSelect={handleCharacterChange} />
-          <span className={`status status-${connectionState}`}>{connectionState}</span>
+          <SettingsMenu onSelectCharacter={handleCharacterChange} />
         </div>
       </header>
       <main className="main">

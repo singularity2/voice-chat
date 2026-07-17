@@ -22,6 +22,7 @@ dependencies = [
 kokoro = ["kokoro>=0.3.0"]
 f5-tts = ["f5-tts>=0.3.0"]
 anthropic = ["anthropic>=0.28.0"]
+groq = ["groq>=0.9.0"]
 parakeet = ["nemo-toolkit[asr]>=1.23.0"]
 dev = ["ruff>=0.4.0", "pytest>=8.0.0", "pytest-asyncio>=0.23.0"]
 

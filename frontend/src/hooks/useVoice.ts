@@ -49,6 +49,49 @@ export function useVoice(): UseVoiceReturn {
   const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const interruptCountRef = useRef(0);
 
+  const playChime = useCallback((notes: { freq: number; start: number }[]) => {
+    try {
+      const ctx = new AudioContext();
+      const now = ctx.currentTime;
+      const master = ctx.createGain();
+      master.gain.value = 0.18;
+      master.connect(ctx.destination);
+      notes.forEach(({ freq, start }) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const t = now + start;
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(1, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        osc.connect(gain);
+        gain.connect(master);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      });
+      setTimeout(() => ctx.close().catch(() => {}), 800);
+    } catch {
+      // Ignore audio errors — the chime is non-essential.
+    }
+  }, []);
+
+  // Gentle ascending two-note chime (D5 -> A5) when we start listening.
+  const playListeningChime = useCallback(() => {
+    playChime([
+      { freq: 587.33, start: 0 },
+      { freq: 880.0, start: 0.11 },
+    ]);
+  }, [playChime]);
+
+  // Mirror of the listening chime, descending (A5 -> D5), when we stop listening.
+  const playStopChime = useCallback(() => {
+    playChime([
+      { freq: 880.0, start: 0 },
+      { freq: 587.33, start: 0.11 },
+    ]);
+  }, [playChime]);
+
   const interrupt = useCallback(() => {
     if (currentSourceRef.current) {
       currentSourceRef.current.onended = null;
@@ -188,6 +231,7 @@ export function useVoice(): UseVoiceReturn {
             setListeningState("listening");
             setError(null);
             isRecordingRef.current = true;
+            playListeningChime();
           }
         };
 
@@ -221,6 +265,7 @@ export function useVoice(): UseVoiceReturn {
           setListeningState("listening");
           setError(null);
           isRecordingRef.current = true;
+          playListeningChime();
         }
 
         processor.onaudioprocess = (e) => {
@@ -279,9 +324,10 @@ export function useVoice(): UseVoiceReturn {
       setError(`Connection failed: ${msg}`);
       setConnectionState("disconnected");
     }
-  }, [sendAudioCommit, playAudioQueue, textOnly, interrupt]);
+  }, [sendAudioCommit, playAudioQueue, textOnly, interrupt, playListeningChime]);
 
   const disconnect = useCallback(() => {
+    playStopChime();
     isRecordingRef.current = false;
     wsRef.current?.close();
     processorRef.current?.disconnect();
@@ -292,7 +338,7 @@ export function useVoice(): UseVoiceReturn {
     }
     setConnectionState("disconnected");
     setListeningState("idle");
-  }, []);
+  }, [playStopChime]);
 
   useEffect(() => {
     return () => {
