@@ -11,10 +11,10 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app import usage
-from app.brightidea_oauth import Tokens, oauth
+from app.brightidea_oauth import OAuthCallbackServer
 from app.config import settings
 from app.mcp.client import MCPManager
 from app.mcp.tool_provider import ToolProvider
@@ -218,64 +218,34 @@ async def shutdown():
     await registry.shutdown()
 
 
-def _browser_origin(request: Request) -> str:
-    """Reconstruct the origin the browser loaded the app from.
-
-    The vite dev proxy forwards the original Host header (no changeOrigin), so the
-    Host reflects whatever URL the user is on (localhost, LAN IP, hostname). This lets
-    the OAuth redirect_uri match that origin instead of a hardcoded public_base_url.
-    """
-    host = request.headers.get("host")
-    if not host:
-        return settings.public_base_url
-    proto = request.headers.get("x-forwarded-proto", "https")
-    return f"{proto}://{host}"
-
-
 @app.get("/oauth/brightidea/login")
 async def brightidea_login(request: Request):
-    """Start the OAuth flow: 302-redirect the popup to BrightIdea's authorize page."""
+    """Start the OAuth flow using an ephemeral local HTTP callback server."""
     sid = request.state.sid
     user = await registry.get_or_create(sid)
-    origin = _browser_origin(request)
+
+    callback_server = OAuthCallbackServer()
     try:
-        url, state, verifier = await oauth.build_authorization_url(origin)
+        authorize_url, redirect_uri = await callback_server.start()
     except Exception as e:
         logger.error(f"BrightIdea login init failed: {e}")
         return JSONResponse({"error": "oauth_init_failed"}, status_code=502)
-    user.pending[state] = (verifier, origin)
-    return RedirectResponse(url)
 
+    async def _await_callback():
+        try:
+            tokens = await callback_server.wait_for_code(timeout=300)
+            await user.set_tokens(tokens, redirect_uri)
+            conn = await user.get_connection()
+            if conn is None:
+                logger.warning("BrightIdea: logged in but could not establish MCP connection")
+            else:
+                logger.info("BrightIdea login succeeded for session")
+        except Exception as e:
+            logger.error(f"BrightIdea OAuth callback failed: {e}")
 
-@app.get("/oauth/brightidea/callback")
-async def brightidea_callback(request: Request):
-    """OAuth redirect target: exchange the code, store tokens, close the popup."""
-    sid = request.state.sid
-    params = request.query_params
-    error = params.get("error")
-    code = params.get("code")
-    state = params.get("state")
-    user = registry.get(sid)
+    asyncio.create_task(_await_callback())
 
-    if error:
-        return _popup_result_html(False, f"Authorization denied ({error})")
-    if not code or not state or user is None or state not in user.pending:
-        return _popup_result_html(False, "Invalid or expired login request")
-
-    verifier, origin = user.pending.pop(state)
-    try:
-        tokens: Tokens = await oauth.exchange_code(code, verifier, origin)
-        await user.set_tokens(tokens, origin)
-        # Establish the connection now so tool listing is ready and errors surface early.
-        conn = await user.get_connection()
-        if conn is None:
-            return _popup_result_html(False, "Logged in but could not reach BrightIdea")
-    except Exception as e:
-        logger.error(f"BrightIdea token exchange failed: {e}")
-        return _popup_result_html(False, "Login failed during token exchange")
-
-    logger.info("BrightIdea login succeeded for a session")
-    return _popup_result_html(True, "Logged in to BrightIdea")
+    return RedirectResponse(authorize_url)
 
 
 @app.get("/oauth/brightidea/status")
@@ -291,20 +261,6 @@ async def brightidea_logout(request: Request):
         await user.logout()
     return {"logged_in": False}
 
-
-def _popup_result_html(success: bool, message: str) -> HTMLResponse:
-    """Small page that notifies the opener window and closes the popup."""
-    payload = json.dumps({"type": "brightidea-oauth", "success": success, "message": message})
-    html = f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>BrightIdea Login</title></head>
-<body style="font-family: system-ui; background:#0a0a0f; color:#e0e0e0; text-align:center; padding-top:3rem;">
-<p>{message}. You can close this window.</p>
-<script>
-  try {{ if (window.opener) window.opener.postMessage({payload}, "*"); }} catch (e) {{}}
-  setTimeout(function () {{ window.close(); }}, 800);
-</script>
-</body></html>"""
-    return HTMLResponse(html)
 
 
 CLAUSE_BREAK = re.compile(r'(?<=[.!?…;:,\-])\s|(?<=\n)')

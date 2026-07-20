@@ -19,11 +19,9 @@ logger = logging.getLogger(__name__)
 class UserSession:
     def __init__(self, sid: str):
         self.sid = sid
-        # Pending OAuth login attempts: state -> (code_verifier, origin).
-        self.pending: dict[str, tuple[str, str | None]] = {}
         self.tokens: Tokens | None = None
-        # Origin used for the active login, needed for token refresh (redirect_uri/client_id).
-        self.oauth_origin: str | None = None
+        # The redirect_uri used during login, needed for token refresh (client_id lookup).
+        self.oauth_redirect_uri: str | None = None
         self.connection: BrightIdeaConnection | None = None
         self._lock = asyncio.Lock()
 
@@ -35,9 +33,11 @@ class UserSession:
         """Return a valid access token, refreshing if expired."""
         assert self.tokens is not None
         if self.tokens.expires_at and self.tokens.expires_at - time.time() < 60:
-            if self.tokens.refresh_token:
+            if self.tokens.refresh_token and self.oauth_redirect_uri:
                 logger.info("Refreshing BrightIdea token for session")
-                self.tokens = await oauth.refresh(self.tokens.refresh_token, self.oauth_origin)
+                self.tokens = await oauth.refresh(
+                    self.tokens.refresh_token, self.oauth_redirect_uri
+                )
                 if self.connection:
                     await self.connection.close()
                     self.connection = None
@@ -59,10 +59,10 @@ class UserSession:
                 self.connection = conn
             return self.connection
 
-    async def set_tokens(self, tokens: Tokens, origin: str | None = None) -> None:
+    async def set_tokens(self, tokens: Tokens, redirect_uri: str | None = None) -> None:
         async with self._lock:
             self.tokens = tokens
-            self.oauth_origin = origin
+            self.oauth_redirect_uri = redirect_uri
             if self.connection:
                 await self.connection.close()
                 self.connection = None
@@ -70,7 +70,6 @@ class UserSession:
     async def logout(self) -> None:
         async with self._lock:
             self.tokens = None
-            self.pending.clear()
             if self.connection:
                 await self.connection.close()
                 self.connection = None

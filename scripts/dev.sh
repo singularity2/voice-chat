@@ -23,7 +23,7 @@ mkdir -p "$CERT_DIR"
 CURRENT_IP=""
 if [ -f "$CERT_DIR/cert.pem" ]; then
     CURRENT_IP="$(openssl x509 -in "$CERT_DIR/cert.pem" -noout -text 2>/dev/null \
-        | grep -oP '(?<=IP Address:)[0-9.]+' | head -1)"
+        | sed -n 's/.*IP Address:\([0-9.]*\).*/\1/p' | head -1)"
 fi
 
 if [ -f "$CERT_DIR/cert.pem" ] && [ "$CURRENT_IP" = "$LOCAL_IP" ]; then
@@ -45,9 +45,26 @@ if [ ! -f .env ]; then
     cp .env.example .env
     echo "Created .env from .env.example — edit it with your API keys."
 fi
-pip install -e ".[dev]" -q
+if [ -f .venv/bin/activate ]; then
+    source .venv/bin/activate
+fi
+pip install -e ".[dev]" -q 2>/dev/null
 python main.py &
 BACKEND_PID=$!
+
+# Wait for backend to be ready (model loading can take 30+ seconds)
+echo "Waiting for backend..."
+for i in $(seq 1 60); do
+    if curl -sf http://localhost:8765/health >/dev/null 2>&1; then
+        echo "Backend ready."
+        break
+    fi
+    if ! kill -0 $BACKEND_PID 2>/dev/null; then
+        echo "ERROR: Backend process died. Check logs above."
+        exit 1
+    fi
+    sleep 1
+done
 
 # Start frontend
 cd "$SCRIPT_DIR/../frontend"

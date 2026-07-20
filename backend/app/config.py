@@ -46,7 +46,7 @@ class Settings(BaseSettings):
 
     # BrightIdea MCP (per-user OAuth via Streamable HTTP)
     brightidea_mcp_url: str = "https://mcp.brightidea.com/mcp"
-    brightidea_oauth_scope: str = "mcp mcp:read mcp:write"
+    brightidea_oauth_scope: str = "mcp mcp:read mcp:write mcp:admin mcp:delete mcp:bulk"
     # Public origin the browser uses to reach this app (for the OAuth redirect URI).
     # In dev this is the vite frontend origin, which proxies /oauth/* to the backend.
     public_base_url: str = "https://localhost:3000"
