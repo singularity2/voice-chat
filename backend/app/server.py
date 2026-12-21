@@ -12,6 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
+from openai import RateLimitError
 
 from app import usage
 from app.brightidea_oauth import OAuthCallbackServer
@@ -306,6 +307,12 @@ async def stream_response(ws: WebSocket, user_text: str, cancel: asyncio.Event, 
                 await ws.send_bytes(audio_bytes)
     except (WebSocketDisconnect, RuntimeError):
         raise
+    except RateLimitError as e:
+        logger.warning("LLM rate limit: %s", e)
+        await ws.send_json({
+            "type": "error",
+            "text": "The model hit its rate limit. Wait a minute before trying again.",
+        })
     except Exception as e:
         logger.error(f"Response generation failed: {e}", exc_info=True)
         try:

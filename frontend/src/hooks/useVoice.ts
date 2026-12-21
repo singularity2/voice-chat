@@ -27,9 +27,11 @@ const SILENCE_DURATION_MS = 600;
 const SAMPLE_RATE = 16000;
 const INTERRUPT_THRESHOLD = 0.03;
 const INTERRUPT_FRAMES = 3;
+const ECHO_TAIL_MS = 500;
 
 export function useVoice(): UseVoiceReturn {
   const textOnly = new URLSearchParams(window.location.search).has("text");
+  const allowBargeIn = new URLSearchParams(window.location.search).has("bargeIn");
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
   const [listeningState, setListeningState] = useState<ListeningState>("idle");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -48,6 +50,14 @@ export function useVoice(): UseVoiceReturn {
   const isPlayingRef = useRef(false);
   const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const interruptCountRef = useRef(0);
+  const listenAfterRef = useRef(0);
+
+  const resetCapture = useCallback(() => {
+    if (silenceTimerRef.current !== null) clearTimeout(silenceTimerRef.current);
+    silenceTimerRef.current = null;
+    audioBufferRef.current = [];
+    interruptCountRef.current = 0;
+  }, []);
 
   const playChime = useCallback((notes: { freq: number; start: number }[]) => {
     try {
@@ -78,6 +88,7 @@ export function useVoice(): UseVoiceReturn {
 
   // Gentle ascending two-note chime (D5 -> A5) when we start listening.
   const playListeningChime = useCallback(() => {
+    listenAfterRef.current = performance.now() + 410 + ECHO_TAIL_MS;
     playChime([
       { freq: 587.33, start: 0 },
       { freq: 880.0, start: 0.11 },
@@ -110,6 +121,7 @@ export function useVoice(): UseVoiceReturn {
 
   const playAudioQueue = useCallback(async () => {
     if (isPlayingRef.current || audioQueueRef.current.length === 0) return;
+    resetCapture();
     isPlayingRef.current = true;
     setListeningState("speaking");
 
@@ -143,16 +155,22 @@ export function useVoice(): UseVoiceReturn {
       if (!isPlayingRef.current) return;
     }
 
+    listenAfterRef.current = performance.now() + ECHO_TAIL_MS;
     isPlayingRef.current = false;
     setListeningState("listening");
-  }, []);
+  }, [resetCapture]);
 
   const sendAudioCommit = useCallback(() => {
-    if (audioBufferRef.current.length === 0 || !wsRef.current) return;
-    audioBufferRef.current = [];
-    wsRef.current.send(JSON.stringify({ type: "audio_commit" }));
+    const frames = audioBufferRef.current;
+    resetCapture();
+    const ws = wsRef.current;
+    // One 256 ms frame is often a click or residual speaker audio.
+    if (frames.length < 2 || ws?.readyState !== WebSocket.OPEN) return;
+    for (const frame of frames) ws.send(frame);
+    ws.send(JSON.stringify({ type: "audio_commit" }));
+    setError(null);
     setListeningState("processing");
-  }, []);
+  }, [resetCapture]);
 
   const connect = useCallback(async () => {
     setConnectionState("connecting");
@@ -186,6 +204,8 @@ export function useVoice(): UseVoiceReturn {
             return [...prev, { role: "assistant", text: data.text, streaming: true }];
           });
         } else if (data.type === "response_end") {
+          if (!isPlayingRef.current && !textOnly) setListeningState("listening");
+          if (!data.text) return;
           setMessages((prev) => {
             const last = prev[prev.length - 1];
             if (last && last.role === "assistant" && last.streaming) {
@@ -199,6 +219,8 @@ export function useVoice(): UseVoiceReturn {
       };
 
       ws.onclose = () => {
+        if (wsRef.current !== ws) return;
+        resetCapture();
         setConnectionState("disconnected");
         setListeningState("idle");
         isRecordingRef.current = false;
@@ -235,17 +257,28 @@ export function useVoice(): UseVoiceReturn {
           }
         };
 
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const hasMic = devices.some((d) => d.kind === "audioinput");
-        if (!hasMic) {
-          setError("No microphone found. Please connect a microphone and try again.");
+        // Calling getUserMedia directly triggers the browser permission prompt;
+        // enumerateDevices() returns nothing before permission is granted.
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true },
+          });
+        } catch (err) {
+          const name = err instanceof DOMException ? err.name : "";
+          if (name === "NotFoundError" || name === "OverconstrainedError") {
+            setError("No microphone found. Please connect a microphone and try again.");
+          } else if (name === "NotAllowedError" || name === "SecurityError") {
+            setError("Microphone access was blocked. Allow it in your browser's site settings (and macOS System Settings > Privacy & Security > Microphone), then retry.");
+          } else {
+            setError(`Could not access microphone: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          ws.onerror = null;
+          ws.onclose = null;
+          ws.close();
           setConnectionState("disconnected");
           return;
         }
-
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true },
-        });
         micStream = stream;
         mediaStreamRef.current = stream;
 
@@ -269,7 +302,8 @@ export function useVoice(): UseVoiceReturn {
         }
 
         processor.onaudioprocess = (e) => {
-          if (!isRecordingRef.current) return;
+          if (!isRecordingRef.current || wsRef.current !== ws) return;
+          if (performance.now() < listenAfterRef.current) return;
 
           const input = e.inputBuffer.getChannelData(0);
           let sum = 0;
@@ -280,6 +314,7 @@ export function useVoice(): UseVoiceReturn {
           setAudioLevel(rms);
 
           if (isPlayingRef.current) {
+            if (!allowBargeIn) return;
             if (rms > INTERRUPT_THRESHOLD) {
               interruptCountRef.current++;
               if (interruptCountRef.current >= INTERRUPT_FRAMES) {
@@ -298,10 +333,6 @@ export function useVoice(): UseVoiceReturn {
 
           if (rms > SILENCE_THRESHOLD) {
             audioBufferRef.current.push(int16);
-            if (wsRef.current?.readyState === WebSocket.OPEN) {
-              wsRef.current.send(int16.buffer);
-            }
-
             if (silenceTimerRef.current) {
               clearTimeout(silenceTimerRef.current);
               silenceTimerRef.current = null;
@@ -324,9 +355,12 @@ export function useVoice(): UseVoiceReturn {
       setError(`Connection failed: ${msg}`);
       setConnectionState("disconnected");
     }
-  }, [sendAudioCommit, playAudioQueue, textOnly, interrupt, playListeningChime]);
+  }, [sendAudioCommit, playAudioQueue, textOnly, interrupt, playListeningChime, resetCapture, allowBargeIn]);
 
   const disconnect = useCallback(() => {
+    resetCapture();
+    audioQueueRef.current = [];
+    isPlayingRef.current = false;
     playStopChime();
     isRecordingRef.current = false;
     wsRef.current?.close();
@@ -338,7 +372,7 @@ export function useVoice(): UseVoiceReturn {
     }
     setConnectionState("disconnected");
     setListeningState("idle");
-  }, [playStopChime]);
+  }, [playStopChime, resetCapture]);
 
   useEffect(() => {
     return () => {
@@ -363,6 +397,7 @@ export function useVoice(): UseVoiceReturn {
         audioQueueRef.current = [];
         isPlayingRef.current = false;
       }
+      setError(null);
       wsRef.current.send(JSON.stringify({ type: "text_input", text }));
     }
   }, []);

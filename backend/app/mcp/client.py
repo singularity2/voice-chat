@@ -10,6 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamablehttp_client
 
 from app.config import settings
 
@@ -43,21 +44,30 @@ class MCPManager:
         return re.sub(r"\$\{(\w+)\}", lambda m: os.environ.get(m.group(1), m.group(0)), value)
 
     async def _connect_server(self, name: str, server_config: dict):
-        args = [self._expand_env_vars(a) for a in server_config.get("args", [])]
-        params = StdioServerParameters(
-            command=server_config["command"],
-            args=args,
-            env=server_config.get("env"),
-        )
-        read_stream, write_stream = await self._exit_stack.enter_async_context(
-            stdio_client(params)
-        )
-        session = await self._exit_stack.enter_async_context(ClientSession(read_stream, write_stream))
-        await session.initialize()
+        async with AsyncExitStack() as stack:
+            if server_config.get("type") == "http":
+                headers = {
+                    key: self._expand_env_vars(value)
+                    for key, value in server_config.get("headers", {}).items()
+                }
+                url = self._expand_env_vars(server_config["url"])
+                read_stream, write_stream, _ = await stack.enter_async_context(
+                    streamablehttp_client(url, headers=headers)
+                )
+            else:
+                params = StdioServerParameters(
+                    command=server_config["command"],
+                    args=[self._expand_env_vars(a) for a in server_config.get("args", [])],
+                    env=server_config.get("env"),
+                )
+                read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
+
+            session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+            await session.initialize()
+            tools_result = await session.list_tools()
+            self._exit_stack.push_async_callback(stack.pop_all().aclose)
 
         self.sessions[name] = session
-
-        tools_result = await session.list_tools()
         for tool in tools_result.tools:
             self.tools.append({
                 "type": "function",

@@ -7,6 +7,7 @@ in app/server.py's WebSocket handler.
 import asyncio
 import json
 import logging
+from importlib.util import find_spec
 from typing import AsyncIterator
 
 import numpy as np
@@ -28,14 +29,26 @@ class VoicePipeline:
         self._tools_provider = None
 
     async def start(self):
+        groq_speech = "groq" in (settings.stt_provider, settings.tts_provider)
+        if (settings.llm_provider == "groq" or groq_speech) and not settings.groq_api_key.strip():
+            raise RuntimeError("Set GROQ_API_KEY in backend/.env before using Groq.")
+        if groq_speech and find_spec("groq") is None:
+            raise RuntimeError('Groq speech requires pip install -e ".[groq]" in backend/.')
+
         if settings.stt_provider == "whisper":
             from app.providers.stt.whisper import create_whisper_model
             self.whisper = create_whisper_model()
         elif settings.stt_provider == "groq":
-            from app.providers.stt import groq_stt  # lazy-validates API key on first call
             logger.info("STT provider: Groq")
 
-        if settings.llm_provider == "anthropic":
+        if settings.llm_provider == "bedrock":
+            if not find_spec("anthropic") or not find_spec("boto3"):
+                raise RuntimeError('Bedrock requires pip install -e ".[bedrock]" in backend/.')
+            from anthropic import AsyncAnthropicBedrock
+
+            self.llm_client = AsyncAnthropicBedrock()
+            self.llm_model = settings.bedrock_model
+        elif settings.llm_provider == "anthropic":
             import anthropic
             if not settings.anthropic_api_key:
                 logger.error("ANTHROPIC_API_KEY not set — LLM calls will fail")
@@ -81,13 +94,13 @@ class VoicePipeline:
             return
 
         history.append({"role": "user", "content": user_text})
-        self._tools_provider = tools_provider
         tools = tools_provider.get_tools() if tools_provider else None
 
-        if settings.llm_provider == "anthropic":
-            async for chunk in self._generate_anthropic(history, tools):
+        if settings.llm_provider in ("anthropic", "bedrock"):
+            async for chunk in self._generate_anthropic(history, tools, tools_provider):
                 yield chunk
         else:
+            self._tools_provider = tools_provider
             async for chunk in self._generate_openai_compatible(history, tools):
                 yield chunk
 
@@ -97,6 +110,8 @@ class VoicePipeline:
             "messages": history,
             "stream": True,
         }
+        if settings.llm_provider == "groq":
+            kwargs["max_completion_tokens"] = settings.groq_max_completion_tokens
         if tools:
             kwargs["tools"] = tools
 
@@ -156,9 +171,9 @@ class VoicePipeline:
         else:
             history.append({"role": "assistant", "content": full_response})
 
-    async def _generate_anthropic(self, history: list[dict], tools: list[dict] | None) -> AsyncIterator[str]:
-        import anthropic
-
+    async def _generate_anthropic(
+        self, history: list[dict], tools: list[dict] | None, tools_provider
+    ) -> AsyncIterator[str]:
         messages = [m for m in history if m["role"] != "system"]
         system_prompt = next(
             (m["content"] for m in history if m["role"] == "system"),
@@ -181,10 +196,29 @@ class VoicePipeline:
                 for t in tools
             ]
 
-        full_response = ""
         async with self.llm_client.messages.stream(**kwargs) as stream:
             async for text in stream.text_stream:
-                full_response += text
                 yield text
+            message = await stream.get_final_message()
 
-        history.append({"role": "assistant", "content": full_response})
+        if not tools or message.stop_reason != "tool_use":
+            text = "".join(block.text for block in message.content if block.type == "text")
+            if text:
+                history.append({"role": "assistant", "content": text})
+            return
+
+        results = []
+        for call in message.content:
+            if call.type != "tool_use":
+                continue
+            result = {"type": "tool_result", "tool_use_id": call.id}
+            try:
+                result["content"] = await tools_provider.call_tool(call.name, call.input)
+            except Exception as e:
+                result.update(content=str(e), is_error=True)
+            results.append(result)
+
+        history.append({"role": "assistant", "content": message.content})
+        history.append({"role": "user", "content": results})
+        async for chunk in self._generate_anthropic(history, None, None):
+            yield chunk

@@ -6,9 +6,9 @@ Open-source voice chatbot with swappable STT, LLM, and TTS providers. Always-lis
 
 | Layer | Default | Alternatives |
 |-------|---------|--------------|
-| STT | Whisper (faster-whisper) | Parakeet |
-| LLM | Deepseek / Qwen | Claude, OpenAI, any OpenAI-compatible (Ollama, LM Studio) |
-| TTS | Kokoro | Fish Speech, OpenAI TTS |
+| STT | Whisper (faster-whisper) | Parakeet, Groq |
+| LLM | Deepseek / Qwen | Groq, Claude (Anthropic or Amazon Bedrock), OpenAI, any OpenAI-compatible (Ollama, LM Studio) |
+| TTS | Kokoro | Fish Speech, OpenAI TTS, Groq |
 | Tools | MCP | Any MCP-compatible server |
 
 ## Quick Start
@@ -17,7 +17,7 @@ Open-source voice chatbot with swappable STT, LLM, and TTS providers. Always-lis
 
 - Python 3.12 (`brew install python@3.12`)
 - Node.js 20+
-- An LLM API key (Deepseek, Qwen, OpenAI, or Anthropic) — or a local LLM via Ollama/LM Studio
+- An LLM API key, AWS credentials for Bedrock, or a local LLM via Ollama/LM Studio
 
 ### 1. Backend
 
@@ -81,7 +81,39 @@ pip install -e ".[kokoro,dev]"
 cp .env.example .env
 ```
 
-Edit `.env` and set at least one LLM API key.
+Edit `.env` and configure your LLM provider.
+
+#### Claude via Amazon Bedrock (optional)
+
+Run `pip install -e ".[bedrock]"` in the activated backend environment. Set
+these values in `backend/.env` and restart the backend:
+
+```dotenv
+LLM_PROVIDER=bedrock
+AWS_REGION=us-east-1
+BEDROCK_MODEL=us.anthropic.claude-sonnet-4-6
+```
+
+The SDK uses your AWS credentials. Set `AWS_PROFILE` for a named profile.
+No Anthropic API key is needed. Choose a Bedrock model or inference profile
+available in your region and allow `bedrock:InvokeModelWithResponseStream`.
+
+#### Groq (optional)
+
+For Groq chat with local Whisper and Kokoro, set these in `backend/.env` and restart
+the backend. Use a [Groq API key](https://console.groq.com/keys). No extra install
+or changes to `OPENAI_*` are needed.
+
+```dotenv
+LLM_PROVIDER=groq
+GROQ_API_KEY=your-groq-key
+GROQ_MODEL=llama-3.3-70b-versatile
+GROQ_MAX_COMPLETION_TOKENS=256
+```
+
+To use Groq for speech too, run `pip install -e ".[groq]"` in the activated
+backend environment. Set `STT_PROVIDER=groq` for transcription or `TTS_PROVIDER=groq`
+for spoken replies, or both. Characters can override the TTS provider and voice.
 
 #### Run the backend
 
@@ -158,6 +190,10 @@ Set `FISH_SPEECH_URL=http://localhost:8080` in your `.env`.
 - **Same machine:** https://localhost:3000
 - **Other devices on network:** https://\<your-ip\>:3000 (accept the self-signed cert warning)
 
+Voice mode ignores microphone input during playback and briefly afterward to prevent
+speaker feedback. With headphones, use `https://localhost:3000/?bargeIn` to interrupt
+spoken replies by talking.
+
 `scripts/dev.sh` auto-detects your local IP and regenerates the SSL cert as needed. If you start the frontend manually (`npm run dev`), generate the cert first:
 
 ```bash
@@ -176,7 +212,7 @@ openssl req -x509 -newkey rsa:2048 \
 All config is via environment variables in `backend/.env`:
 
 ```bash
-# Pick your LLM provider: deepseek | qwen | openai | anthropic
+# Pick your LLM provider: deepseek | qwen | openai | anthropic | bedrock | groq
 LLM_PROVIDER=deepseek
 DEEPSEEK_API_KEY=sk-...
 
@@ -186,14 +222,14 @@ DEEPSEEK_API_KEY=sk-...
 # OPENAI_BASE_URL=http://localhost:1234/v1    # LM Studio
 # OPENAI_MODEL=llama3
 
-# TTS: kokoro | openai | fish_speech
+# TTS: kokoro | openai | fish_speech | groq
 TTS_PROVIDER=kokoro
 
 # Fish Speech (only needed if TTS_PROVIDER=fish_speech or a character uses it)
 # FISH_SPEECH_URL=http://localhost:8080
 # FISH_SPEECH_VOICE=default
 
-# STT: whisper
+# STT: whisper | groq
 STT_PROVIDER=whisper
 WHISPER_MODEL=base.en
 
@@ -239,6 +275,11 @@ Configure MCP servers in `backend/config/mcp.json`:
 ```json
 {
   "mcpServers": {
+    "mist-production": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer ${MIST_API_TOKEN}" }
+    },
     "filesystem": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"]
@@ -247,7 +288,9 @@ Configure MCP servers in `backend/config/mcp.json`:
 }
 ```
 
-Tools are automatically exposed to the LLM during conversations.
+Use `type: "http"` for Streamable HTTP servers and `command` for local stdio servers.
+HTTP URLs and headers support `${VARIABLE}` references from `backend/.env`.
+Keep tokens there rather than in `mcp.json`. Tools are shared across conversations.
 
 ## API
 

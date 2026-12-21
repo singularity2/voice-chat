@@ -17,11 +17,13 @@ class Settings(BaseSettings):
     qwen_model: str = "qwen-turbo"
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-4-20250514"
+    bedrock_model: str = "us.anthropic.claude-sonnet-4-6"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o"
     openai_base_url: str = "https://api.openai.com/v1"
     groq_api_key: str = ""
     groq_model: str = "llama-3.3-70b-versatile"
+    groq_max_completion_tokens: int = 256
     groq_stt_model: str = "whisper-large-v3-turbo"
     groq_stt_daily_limit: int = 2000
     groq_tts_model: str = "canopylabs/orpheus-v1-english"
