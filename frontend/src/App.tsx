@@ -10,7 +10,7 @@ export default function App() {
   const appConfig = useAppConfig();
   const {
     connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText,
-    stop, prompt, setPrompt, bargeIn, setBargeIn, audioLevel, textOnly,
+    stop, prompt, setPrompt, bargeIn, setBargeIn, audioLevel, getOutputLevel, textOnly,
   } = useVoice(appConfig?.default_prompt);
   const [inputText, setInputText] = useState("");
 
@@ -92,6 +92,7 @@ export default function App() {
             state={listeningState}
             connecting={connectionState === "connecting"}
             audioLevel={audioLevel}
+            getOutputLevel={getOutputLevel}
             onClick={handleOrbClick}
           />
         )}

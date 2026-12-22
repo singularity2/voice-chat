@@ -31,6 +31,7 @@ interface UseVoiceReturn {
   bargeIn: boolean;
   setBargeIn: (enabled: boolean) => void;
   audioLevel: number;
+  getOutputLevel: () => number;
   textOnly: boolean;
 }
 
@@ -82,6 +83,9 @@ export function useVoice(defaultPrompt?: string): UseVoiceReturn {
   // Bumped on every stop so an in-flight playback loop knows it has been superseded.
   const playbackGenRef = useRef(0);
   const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  // Taps assistant audio so the avatar can lip-sync to the actual output volume.
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const analyserDataRef = useRef<Float32Array<ArrayBuffer> | null>(null);
   const interruptCountRef = useRef(0);
   // Mic frames heard while the assistant is speaking; kept so barge-in doesn't clip the question.
   const bargeFramesRef = useRef<Int16Array[]>([]);
@@ -243,7 +247,13 @@ export function useVoice(defaultPrompt?: string): UseVoiceReturn {
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.connect(ctx.destination);
+      if (!analyserRef.current || analyserRef.current.context !== ctx) {
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.connect(ctx.destination);
+        analyserRef.current = analyser;
+      }
+      source.connect(analyserRef.current);
       currentSourceRef.current = source;
 
       await new Promise<void>((resolve) => {
@@ -542,8 +552,23 @@ export function useVoice(defaultPrompt?: string): UseVoiceReturn {
     }
   }, [stopPlayback]);
 
+  // RMS of the audio currently playing (0 when silent). Cheap enough to call every frame.
+  const getOutputLevel = useCallback(() => {
+    const analyser = analyserRef.current;
+    if (!analyser || !currentSourceRef.current) return 0;
+    let data = analyserDataRef.current;
+    if (!data || data.length !== analyser.fftSize) {
+      data = new Float32Array(analyser.fftSize);
+      analyserDataRef.current = data;
+    }
+    analyser.getFloatTimeDomainData(data);
+    let sum = 0;
+    for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+    return Math.sqrt(sum / data.length);
+  }, []);
+
   return {
     connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText,
-    stop, prompt, setPrompt, bargeIn, setBargeIn, audioLevel, textOnly,
+    stop, prompt, setPrompt, bargeIn, setBargeIn, audioLevel, getOutputLevel, textOnly,
   };
 }
