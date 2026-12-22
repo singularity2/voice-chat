@@ -1,20 +1,20 @@
 {
   "mcpServers": {
-    "mist-cloud": {
-      "command": "npx",
-      "args": [
-        "mcp-remote",
-        "https://mcp.ai.juniper.net/mcp/mist",
-        "--header",
-        "Authorization:Bearer ${MIST_API_TOKEN}",
-        "--header",
-        "X-Mist-Base-URL:https://api.mist.com"
-      ]
+    "mist-production": {
+      "type": "http",
+      "url": "https://mcp.ai.juniper.net/mcp/mist",
+      "headers": {
+        "Authorization": "Bearer ${MIST_API_TOKEN}",
+        "X-Mist-Base-URL": "https://api.mist.com"
+      }
     },
-    "example-filesystem": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/workspace"],
-      "env": {}
+    "mist-staging": {
+      "type": "http",
+      "url": "https://mcp.stage.ai.juniper.net/mcp/mist",
+      "headers": {
+        "Authorization": "Bearer ${MIST_STAGING_API_TOKEN}",
+        "X-Mist-Base-URL": "https://api.mistsys.com"
+      }
     }
   }
 }
