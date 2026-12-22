@@ -23,6 +23,12 @@
   display: block;
 }
 
+.header .app-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
 .header-controls {
   display: flex;
   align-items: center;
@@ -99,6 +105,57 @@
 
 .settings-popover .character-select {
   width: 100%;
+}
+
+.settings-section {
+  padding-top: 0.5rem;
+  border-top: 1px solid #2a2a4e;
+}
+
+.settings-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: #b0b0c0;
+  cursor: pointer;
+}
+
+.prompt-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  width: min(420px, 80vw);
+}
+
+.prompt-textarea {
+  background: #0a0a0f;
+  border: 1px solid #2a2a4e;
+  border-radius: 6px;
+  color: #e0e0e0;
+  padding: 0.4rem 0.5rem;
+  font-family: inherit;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.prompt-hint {
+  flex: 1;
+  font-size: 0.7rem;
+  color: #888;
+}
+
+.message-interrupted {
+  font-size: 0.75rem;
+  color: #888;
+  font-style: italic;
 }
 
 .brightidea-login {
@@ -270,13 +327,38 @@
   gap: 1rem;
   cursor: pointer;
   padding: 2rem;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+}
+
+.orb-container:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.orb-container:focus-visible .orb {
+  outline: 2px solid #a5b4fc;
+  outline-offset: 6px;
 }
 
 .orb {
   width: 100px;
   height: 100px;
   border-radius: 50%;
-  transition: transform 0.1s ease, box-shadow 0.3s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, box-shadow 0.3s ease, filter 0.2s ease;
+}
+
+.orb-icon {
+  color: #fff;
+}
+
+.orb-container.orb-idle:hover:not(:disabled) .orb {
+  filter: brightness(1.2);
 }
 
 .orb.pulse {

@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     groq_tts_daily_limit: int = 2000
     groq_tts_voice: str = "austin"
 
+    # Azure AI Speech (STT and/or TTS)
+    azure_speech_key: str = ""
+    azure_speech_region: str = "eastus"
+    azure_speech_language: str = "en-US"
+    azure_speech_voice: str = "en-US-AvaMultilingualNeural"
+
     # TTS
     tts_provider: str = "kokoro"
     kokoro_model: str = "kokoro-v0"
@@ -46,7 +52,13 @@ class Settings(BaseSettings):
     # MCP
     mcp_config_path: str = "./config/mcp.json"
 
-    # BrightIdea MCP (per-user OAuth via Streamable HTTP)
+    # Branding shown in the UI header and browser tab. Empty logo URL shows the title as text.
+    app_title: str = "Voice Assistant"
+    app_logo_url: str = "https://www.brightidea.com/wp-content/uploads/Brightidea-logo-nav.svg"
+
+    # BrightIdea MCP (per-user OAuth via Streamable HTTP). Disable to hide the login UI and
+    # skip BrightIdea tools; shared MCP servers from mcp.json are unaffected.
+    brightidea_enabled: bool = True
     brightidea_mcp_url: str = "https://mcp.brightidea.com/mcp"
     brightidea_oauth_scope: str = "mcp mcp:read mcp:write mcp:admin mcp:delete mcp:bulk"
     # Public origin the browser uses to reach this app (for the OAuth redirect URI).
@@ -60,8 +72,25 @@ class Settings(BaseSettings):
     characters_path: str = "./config/characters.json"
     default_character: str = ""
 
-    # System prompt (fallback when no character is active)
-    system_prompt: str = "You are a helpful voice assistant. Keep responses concise and conversational."
+    # System prompt (fallback when no character is active). Can be overridden live from the
+    # settings menu in the UI. Everything the model writes is spoken, so keep it speech-friendly.
+    system_prompt: str = (
+        "You are a helpful voice assistant. Everything you write is converted to speech, "
+        "so write the way a person talks.\n"
+        "- Keep answers short: one to three sentences. If the topic needs more, give the "
+        "key point first and offer to go deeper.\n"
+        "- Use plain spoken sentences only: no markdown, bullet points, numbered lists, "
+        "headings, tables, code, emojis, or URLs.\n"
+        "- When there are many items, mention how many there are and name at most three "
+        "or four in a natural sentence.\n"
+        "- Don't read out IDs, MAC addresses, UUIDs, or other long strings unless asked; "
+        "describe or summarize them instead.\n"
+        "- Write numbers and units the way they should be spoken, for example "
+        "\"five gigahertz\" rather than \"5GHz\".\n"
+        "- If a request is ambiguous, ask one short clarifying question.\n"
+        "- Before using tools, you may say a very short phrase like \"Let me check.\" "
+        "Don't describe which tools you are calling."
+    )
 
     # Persistent daily API request counters (STT/TTS). Survives restarts within the same UTC day.
     usage_counter_file: str = "./data/usage_counts.json"

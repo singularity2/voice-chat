@@ -48,7 +48,7 @@ while ((Get-Date) -lt $Deadline) {
         exit 1
     }
     try {
-        $Resp = Invoke-WebRequest -Uri "http://localhost:8765/health" -TimeoutSec 2 -UseBasicParsing
+        $Resp = Invoke-WebRequest -Uri "http://127.0.0.1:8765/health" -TimeoutSec 2 -UseBasicParsing
         if ($Resp.StatusCode -eq 200) { $BackendReady = $true; break }
     } catch {}
     Start-Sleep -Milliseconds 500

@@ -1,13 +1,17 @@
 import { useEffect, useState } from "react";
 import { useVoice } from "./hooks/useVoice";
+import { useAppConfig } from "./hooks/useAppConfig";
 import { VoiceOrb } from "./components/VoiceOrb";
 import { MessageList } from "./components/MessageList";
 import { SettingsMenu } from "./components/SettingsMenu";
 import "./App.css";
 
 export default function App() {
-  const { connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText, audioLevel, textOnly } =
-    useVoice();
+  const appConfig = useAppConfig();
+  const {
+    connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText,
+    stop, prompt, setPrompt, bargeIn, setBargeIn, audioLevel, textOnly,
+  } = useVoice(appConfig?.default_prompt);
   const [inputText, setInputText] = useState("");
 
   useEffect(() => {
@@ -16,9 +20,19 @@ export default function App() {
     }
   }, [textOnly, connectionState, connect]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") stop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [stop]);
+
   const handleOrbClick = () => {
     if (connectionState === "disconnected") {
       connect();
+    } else if (listeningState === "speaking" || listeningState === "processing") {
+      stop();
     } else {
       disconnect();
     }
@@ -39,13 +53,20 @@ export default function App() {
   return (
     <div className="app">
       <header className="header">
-        <img
-          className="logo"
-          src="https://www.brightidea.com/wp-content/uploads/Brightidea-logo-nav.svg"
-          alt="Brightidea"
-        />
+        {appConfig?.logo_url ? (
+          <img className="logo" src={appConfig.logo_url} alt={appConfig.title} />
+        ) : (
+          <h1 className="app-title">{appConfig?.title ?? ""}</h1>
+        )}
         <div className="header-controls">
-          <SettingsMenu onSelectCharacter={handleCharacterChange} />
+          <SettingsMenu
+            onSelectCharacter={handleCharacterChange}
+            prompt={prompt}
+            onApplyPrompt={setPrompt}
+            bargeIn={bargeIn}
+            onBargeInChange={setBargeIn}
+            brightIdeaEnabled={appConfig?.brightidea_enabled ?? false}
+          />
         </div>
       </header>
       <main className="main">
@@ -67,7 +88,12 @@ export default function App() {
             </button>
           </form>
         ) : (
-          <VoiceOrb state={listeningState} audioLevel={audioLevel} onClick={handleOrbClick} />
+          <VoiceOrb
+            state={listeningState}
+            connecting={connectionState === "connecting"}
+            audioLevel={audioLevel}
+            onClick={handleOrbClick}
+          />
         )}
       </main>
     </div>

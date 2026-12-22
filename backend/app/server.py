@@ -87,6 +87,8 @@ def _default_voice() -> str:
         return settings.groq_tts_voice
     if settings.tts_provider == "openai":
         return "alloy"
+    if settings.tts_provider == "azure":
+        return settings.azure_speech_voice
     return settings.kokoro_voice
 
 # Server-level defaults used to initialize each new connection's session.
@@ -103,6 +105,9 @@ class Session:
         self.history: list[dict] = pipeline.new_history()
         self.voice: str = default_voice
         self.tts_provider: str = default_tts_provider
+        # Prompt from the active character (or SYSTEM_PROMPT); a client override wins over it.
+        self.base_prompt: str = settings.system_prompt
+        self.prompt_override: str | None = None
         # Inline Fish Speech voice-clone reference: {"audio": <base64>, "text": <transcript>} or None.
         self.reference: dict | None = None
         # The per-browser OAuth user session (for BrightIdea), bound at connect time.
@@ -110,9 +115,30 @@ class Session:
         if default_character_id:
             _apply_character(default_character_id, self)
 
+    @property
+    def system_prompt(self) -> str:
+        return self.prompt_override or self.base_prompt
+
+    def apply_system_prompt(self):
+        """Swap the system message in place, keeping the rest of the conversation."""
+        if self.history and self.history[0].get("role") == "system":
+            self.history[0] = {"role": "system", "content": self.system_prompt}
+        else:
+            self.history.insert(0, {"role": "system", "content": self.system_prompt})
+
+    def prompt_message(self) -> dict:
+        return {
+            "type": "prompt",
+            "text": self.system_prompt,
+            "default": self.base_prompt,
+            "overridden": self.prompt_override is not None,
+        }
+
     async def build_tool_provider(self) -> ToolProvider:
         """Aggregate shared MCP tools with this user's BrightIdea tools (if logged in)."""
-        brightidea = await self.user.get_connection() if self.user else None
+        brightidea = None
+        if settings.brightidea_enabled and self.user:
+            brightidea = await self.user.get_connection()
         return ToolProvider(mcp_manager, brightidea)
 
 
@@ -219,9 +245,33 @@ async def shutdown():
     await registry.shutdown()
 
 
+@app.get("/app-config")
+async def app_config():
+    """UI settings the frontend needs before (or without) opening a voice connection."""
+    default_prompt = (
+        characters[default_character_id]["system_prompt"]
+        if default_character_id
+        else settings.system_prompt
+    )
+    return {
+        "title": settings.app_title,
+        "logo_url": settings.app_logo_url,
+        "brightidea_enabled": settings.brightidea_enabled,
+        "default_prompt": default_prompt,
+    }
+
+
+def _brightidea_disabled() -> JSONResponse | None:
+    if settings.brightidea_enabled:
+        return None
+    return JSONResponse({"error": "brightidea_disabled"}, status_code=404)
+
+
 @app.get("/oauth/brightidea/login")
 async def brightidea_login(request: Request):
     """Start the OAuth flow using an ephemeral local HTTP callback server."""
+    if (disabled := _brightidea_disabled()) is not None:
+        return disabled
     sid = request.state.sid
     user = await registry.get_or_create(sid)
 
@@ -251,12 +301,16 @@ async def brightidea_login(request: Request):
 
 @app.get("/oauth/brightidea/status")
 async def brightidea_status(request: Request):
+    if (disabled := _brightidea_disabled()) is not None:
+        return disabled
     user = registry.get(request.state.sid)
     return {"logged_in": bool(user and user.logged_in)}
 
 
 @app.post("/oauth/brightidea/logout")
 async def brightidea_logout(request: Request):
+    if (disabled := _brightidea_disabled()) is not None:
+        return disabled
     user = registry.get(request.state.sid)
     if user:
         await user.logout()
@@ -274,10 +328,13 @@ async def stream_response(ws: WebSocket, user_text: str, cancel: asyncio.Event, 
 
     response_text = ""
     clause_buffer = ""
+    history_len = len(session.history)
+    generator = None
 
     try:
         provider = await session.build_tool_provider()
-        async for chunk in pipeline.generate_response(user_text, session.history, provider):
+        generator = pipeline.generate_response(user_text, session.history, provider)
+        async for chunk in generator:
             if cancel.is_set():
                 break
             response_text += chunk
@@ -319,8 +376,23 @@ async def stream_response(ws: WebSocket, user_text: str, cancel: asyncio.Event, 
             await ws.send_json({"type": "error", "text": f"Response generation failed: {e}"})
         except (WebSocketDisconnect, RuntimeError):
             pass
+    finally:
+        if generator is not None:
+            # Closes the LLM stream promptly instead of letting it run on after an interrupt.
+            await generator.aclose()
+
+    if cancel.is_set():
+        _record_interrupted_reply(session, history_len, response_text)
 
     await ws.send_json({"type": "response_end", "text": response_text})
+
+
+def _record_interrupted_reply(session: "Session", history_len: int, response_text: str):
+    """Keep history coherent after barge-in: the cancelled turn never appended its reply."""
+    if len(session.history) <= history_len:
+        return
+    if session.history[-1].get("role") != "assistant" and response_text.strip():
+        session.history.append({"role": "assistant", "content": response_text.strip()})
 
 
 @app.websocket("/ws")
@@ -335,6 +407,7 @@ async def websocket_endpoint(ws: WebSocket):
     sid = ws.cookies.get(settings.session_cookie_name)
     if sid:
         session.user = await registry.get_or_create(sid)
+    await ws.send_json(session.prompt_message())
 
     try:
         while True:
@@ -353,6 +426,7 @@ async def websocket_endpoint(ws: WebSocket):
 
                     text = await pipeline.transcribe(combined)
                     if not text:
+                        await ws.send_json({"type": "no_speech"})
                         continue
 
                     if response_task and not response_task.done():
@@ -385,7 +459,19 @@ async def websocket_endpoint(ws: WebSocket):
                     if char_id in characters:
                         _apply_character(char_id, session)
                         await ws.send_json({"type": "character_changed", "character": char_id})
+                        await ws.send_json(session.prompt_message())
                         logger.info(f"Switched to character: {char_id}")
+                elif data.get("type") == "set_prompt":
+                    # Empty/null text clears the override and restores the character/default prompt.
+                    text = (data.get("text") or "").strip()
+                    session.prompt_override = text or None
+                    session.apply_system_prompt()
+                    await ws.send_json(session.prompt_message())
+                    logger.info(
+                        "System prompt %s (%d chars)",
+                        "overridden" if text else "reset to default",
+                        len(session.system_prompt),
+                    )
 
     except WebSocketDisconnect:
         logger.info("Client disconnected")
@@ -418,6 +504,9 @@ async def synthesize_speech(text: str, session: "Session") -> bytes | None:
         return await _synthesize_f5(text)
     elif session.tts_provider == "groq":
         return await _synthesize_groq(text, session.voice)
+    elif session.tts_provider == "azure":
+        from app.providers.tts.azure_tts import synthesize as azure_synthesize
+        return await azure_synthesize(text, session.voice)
     return None
 
 
@@ -624,7 +713,8 @@ def _apply_character(char_id: str, session: "Session"):
     char = characters[char_id]
     session.voice = char["voice"]
     session.tts_provider = char.get("tts_provider", settings.tts_provider)
-    session.history = [{"role": "system", "content": char["system_prompt"]}]
+    session.base_prompt = char["system_prompt"]
+    session.history = [{"role": "system", "content": session.system_prompt}]
 
     session.reference = (
         _load_fish_reference(char) if session.tts_provider == "fish_speech" else None

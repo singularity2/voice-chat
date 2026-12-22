@@ -7,6 +7,13 @@ interface Message {
   role: "user" | "assistant";
   text: string;
   streaming?: boolean;
+  interrupted?: boolean;
+}
+
+export interface PromptInfo {
+  text: string;
+  default: string;
+  overridden: boolean;
 }
 
 interface UseVoiceReturn {
@@ -18,6 +25,11 @@ interface UseVoiceReturn {
   disconnect: () => void;
   sendJson: (data: unknown) => void;
   sendText: (text: string) => void;
+  stop: () => void;
+  prompt: PromptInfo | null;
+  setPrompt: (text: string | null) => void;
+  bargeIn: boolean;
+  setBargeIn: (enabled: boolean) => void;
   audioLevel: number;
   textOnly: boolean;
 }
@@ -28,10 +40,29 @@ const SAMPLE_RATE = 16000;
 const INTERRUPT_THRESHOLD = 0.03;
 const INTERRUPT_FRAMES = 3;
 const ECHO_TAIL_MS = 500;
+const PROMPT_STORAGE_KEY = "voiceChat.systemPrompt";
+const BARGE_IN_STORAGE_KEY = "voiceChat.bargeIn";
 
-export function useVoice(): UseVoiceReturn {
+function initialBargeIn(): boolean {
+  if (new URLSearchParams(window.location.search).has("bargeIn")) return true;
+  return localStorage.getItem(BARGE_IN_STORAGE_KEY) === "1";
+}
+
+// defaultPrompt (from /app-config) lets the prompt be viewed and edited before connecting;
+// once connected the server's "prompt" message is authoritative.
+export function useVoice(defaultPrompt?: string): UseVoiceReturn {
   const textOnly = new URLSearchParams(window.location.search).has("text");
-  const allowBargeIn = new URLSearchParams(window.location.search).has("bargeIn");
+  const [bargeIn, setBargeInState] = useState(initialBargeIn);
+  const [prompt, setPromptInfo] = useState<PromptInfo | null>(null);
+
+  useEffect(() => {
+    if (defaultPrompt === undefined) return;
+    setPromptInfo((prev) => {
+      if (prev) return prev;
+      const saved = localStorage.getItem(PROMPT_STORAGE_KEY);
+      return { text: saved ?? defaultPrompt, default: defaultPrompt, overridden: saved !== null };
+    });
+  }, [defaultPrompt]);
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
   const [listeningState, setListeningState] = useState<ListeningState>("idle");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -48,9 +79,22 @@ export function useVoice(): UseVoiceReturn {
   const isRecordingRef = useRef(false);
   const audioQueueRef = useRef<Promise<ArrayBuffer>[]>([]);
   const isPlayingRef = useRef(false);
+  // Bumped on every stop so an in-flight playback loop knows it has been superseded.
+  const playbackGenRef = useRef(0);
   const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const interruptCountRef = useRef(0);
+  // Mic frames heard while the assistant is speaking; kept so barge-in doesn't clip the question.
+  const bargeFramesRef = useRef<Int16Array[]>([]);
+  const bargeInRef = useRef(bargeIn);
   const listenAfterRef = useRef(0);
+  // A response is streaming from the server (between "transcript" and "response_end").
+  const responseActiveRef = useRef(false);
+  // Speech was sent and is being transcribed (between "audio_commit" and "transcript"/"no_speech").
+  const awaitingTranscriptRef = useRef(false);
+  // The user hit stop while their speech was still being transcribed; cancel that turn on arrival.
+  const cancelNextTurnRef = useRef(false);
+  // After a stop, ignore the cancelled response's remaining audio/text until the next turn starts.
+  const dropResponseRef = useRef(false);
 
   const resetCapture = useCallback(() => {
     if (silenceTimerRef.current !== null) clearTimeout(silenceTimerRef.current);
@@ -103,19 +147,74 @@ export function useVoice(): UseVoiceReturn {
     ]);
   }, [playChime]);
 
-  const interrupt = useCallback(() => {
-    if (currentSourceRef.current) {
-      currentSourceRef.current.onended = null;
-      currentSourceRef.current.stop();
-      currentSourceRef.current = null;
-    }
+  const stopPlayback = useCallback(() => {
+    playbackGenRef.current++;
     audioQueueRef.current = [];
     isPlayingRef.current = false;
     interruptCountRef.current = 0;
-    setListeningState("listening");
+    bargeFramesRef.current = [];
+    const source = currentSourceRef.current;
+    currentSourceRef.current = null;
+    // onended still fires and resolves the superseded loop, which then exits on the generation check.
+    source?.stop();
+  }, []);
+
+  // Stop the current response (playback + server generation). With fromVoice, the user is
+  // already talking, so keep the frames that triggered barge-in as the start of the new question.
+  const interrupt = useCallback((fromVoice = false) => {
+    const bargeFrames = bargeFramesRef.current;
+    const busy = isPlayingRef.current || responseActiveRef.current;
+    stopPlayback();
+    if (awaitingTranscriptRef.current && !responseActiveRef.current) {
+      cancelNextTurnRef.current = true;
+    }
+    if (!busy) {
+      if (cancelNextTurnRef.current) setListeningState("listening");
+      return;
+    }
+
+    dropResponseRef.current = responseActiveRef.current;
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.role === "assistant" && last.streaming) {
+        return [...prev.slice(0, -1), { ...last, streaming: false, interrupted: true }];
+      }
+      return prev;
+    });
+
+    if (fromVoice) {
+      audioBufferRef.current = bargeFrames;
+    } else {
+      resetCapture();
+      listenAfterRef.current = performance.now() + ECHO_TAIL_MS;
+    }
+    setListeningState(textOnly ? "idle" : "listening");
 
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "interrupt" }));
+    }
+  }, [resetCapture, stopPlayback, textOnly]);
+
+  const stop = useCallback(() => interrupt(false), [interrupt]);
+
+  const setBargeIn = useCallback((enabled: boolean) => {
+    bargeInRef.current = enabled;
+    setBargeInState(enabled);
+    localStorage.setItem(BARGE_IN_STORAGE_KEY, enabled ? "1" : "0");
+  }, []);
+
+  // text = null clears the override and restores the character/default prompt.
+  const setPrompt = useCallback((text: string | null) => {
+    const value = text?.trim() || null;
+    if (value) localStorage.setItem(PROMPT_STORAGE_KEY, value);
+    else localStorage.removeItem(PROMPT_STORAGE_KEY);
+
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "set_prompt", text: value }));
+    } else {
+      setPromptInfo((prev) =>
+        prev && { ...prev, text: value ?? prev.default, overridden: value !== null },
+      );
     }
   }, []);
 
@@ -123,6 +222,7 @@ export function useVoice(): UseVoiceReturn {
     if (isPlayingRef.current || audioQueueRef.current.length === 0) return;
     resetCapture();
     isPlayingRef.current = true;
+    const gen = playbackGenRef.current;
     setListeningState("speaking");
 
     const ctx = playbackContextRef.current;
@@ -131,6 +231,7 @@ export function useVoice(): UseVoiceReturn {
 
     while (audioQueueRef.current.length > 0) {
       const pcmData = await audioQueueRef.current.shift()!;
+      if (gen !== playbackGenRef.current) return;
       const int16 = new Int16Array(pcmData);
       const float32 = new Float32Array(int16.length);
       for (let i = 0; i < int16.length; i++) {
@@ -150,9 +251,8 @@ export function useVoice(): UseVoiceReturn {
         source.start();
       });
 
+      if (gen !== playbackGenRef.current) return;
       currentSourceRef.current = null;
-
-      if (!isPlayingRef.current) return;
     }
 
     listenAfterRef.current = performance.now() + ECHO_TAIL_MS;
@@ -168,6 +268,7 @@ export function useVoice(): UseVoiceReturn {
     if (frames.length < 2 || ws?.readyState !== WebSocket.OPEN) return;
     for (const frame of frames) ws.send(frame);
     ws.send(JSON.stringify({ type: "audio_commit" }));
+    awaitingTranscriptRef.current = true;
     setError(null);
     setListeningState("processing");
   }, [resetCapture]);
@@ -185,8 +286,14 @@ export function useVoice(): UseVoiceReturn {
         setError("WebSocket connection failed — is the backend running?");
       };
 
+      ws.addEventListener("open", () => {
+        const savedPrompt = localStorage.getItem(PROMPT_STORAGE_KEY);
+        if (savedPrompt) ws.send(JSON.stringify({ type: "set_prompt", text: savedPrompt }));
+      });
+
       ws.onmessage = (event) => {
         if (event.data instanceof Blob) {
+          if (dropResponseRef.current) return;
           audioQueueRef.current.push(event.data.arrayBuffer());
           playAudioQueue();
           return;
@@ -194,8 +301,31 @@ export function useVoice(): UseVoiceReturn {
 
         const data = JSON.parse(event.data);
         if (data.type === "transcript") {
-          setMessages((prev) => [...prev, { role: "user", text: data.text }]);
+          // A new turn has started; anything still playing belongs to the previous answer.
+          stopPlayback();
+          awaitingTranscriptRef.current = false;
+          responseActiveRef.current = true;
+          dropResponseRef.current = cancelNextTurnRef.current;
+          if (cancelNextTurnRef.current) {
+            cancelNextTurnRef.current = false;
+            ws.send(JSON.stringify({ type: "interrupt" }));
+          }
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            const base =
+              last && last.role === "assistant" && last.streaming
+                ? [...prev.slice(0, -1), { ...last, streaming: false, interrupted: true }]
+                : prev;
+            return [...base, { role: "user", text: data.text }];
+          });
+        } else if (data.type === "no_speech") {
+          awaitingTranscriptRef.current = false;
+          cancelNextTurnRef.current = false;
+          if (!responseActiveRef.current && !isPlayingRef.current && !textOnly) {
+            setListeningState("listening");
+          }
         } else if (data.type === "response_chunk") {
+          if (dropResponseRef.current) return;
           setMessages((prev) => {
             const last = prev[prev.length - 1];
             if (last && last.role === "assistant" && last.streaming) {
@@ -204,6 +334,11 @@ export function useVoice(): UseVoiceReturn {
             return [...prev, { role: "assistant", text: data.text, streaming: true }];
           });
         } else if (data.type === "response_end") {
+          responseActiveRef.current = false;
+          if (dropResponseRef.current) {
+            dropResponseRef.current = false;
+            return;
+          }
           if (!isPlayingRef.current && !textOnly) setListeningState("listening");
           if (!data.text) return;
           setMessages((prev) => {
@@ -213,6 +348,8 @@ export function useVoice(): UseVoiceReturn {
             }
             return [...prev, { role: "assistant", text: data.text }];
           });
+        } else if (data.type === "prompt") {
+          setPromptInfo({ text: data.text, default: data.default, overridden: data.overridden });
         } else if (data.type === "error") {
           setError(data.text);
         }
@@ -314,14 +451,20 @@ export function useVoice(): UseVoiceReturn {
           setAudioLevel(rms);
 
           if (isPlayingRef.current) {
-            if (!allowBargeIn) return;
+            if (!bargeInRef.current) return;
             if (rms > INTERRUPT_THRESHOLD) {
+              const frame = new Int16Array(input.length);
+              for (let i = 0; i < input.length; i++) {
+                frame[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
+              }
+              bargeFramesRef.current.push(frame);
               interruptCountRef.current++;
               if (interruptCountRef.current >= INTERRUPT_FRAMES) {
-                interrupt();
+                interrupt(true);
               }
             } else {
               interruptCountRef.current = 0;
+              bargeFramesRef.current = [];
             }
             return;
           }
@@ -355,12 +498,15 @@ export function useVoice(): UseVoiceReturn {
       setError(`Connection failed: ${msg}`);
       setConnectionState("disconnected");
     }
-  }, [sendAudioCommit, playAudioQueue, textOnly, interrupt, playListeningChime, resetCapture, allowBargeIn]);
+  }, [sendAudioCommit, playAudioQueue, textOnly, interrupt, playListeningChime, resetCapture, stopPlayback]);
 
   const disconnect = useCallback(() => {
     resetCapture();
-    audioQueueRef.current = [];
-    isPlayingRef.current = false;
+    stopPlayback();
+    responseActiveRef.current = false;
+    awaitingTranscriptRef.current = false;
+    cancelNextTurnRef.current = false;
+    dropResponseRef.current = false;
     playStopChime();
     isRecordingRef.current = false;
     wsRef.current?.close();
@@ -372,7 +518,7 @@ export function useVoice(): UseVoiceReturn {
     }
     setConnectionState("disconnected");
     setListeningState("idle");
-  }, [playStopChime, resetCapture]);
+  }, [playStopChime, resetCapture, stopPlayback]);
 
   useEffect(() => {
     return () => {
@@ -388,19 +534,16 @@ export function useVoice(): UseVoiceReturn {
 
   const sendText = useCallback((text: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      if (isPlayingRef.current) {
-        if (currentSourceRef.current) {
-          currentSourceRef.current.onended = null;
-          currentSourceRef.current.stop();
-          currentSourceRef.current = null;
-        }
-        audioQueueRef.current = [];
-        isPlayingRef.current = false;
-      }
+      // The server cancels any in-progress response when new input arrives.
+      stopPlayback();
+      dropResponseRef.current = responseActiveRef.current;
       setError(null);
       wsRef.current.send(JSON.stringify({ type: "text_input", text }));
     }
-  }, []);
+  }, [stopPlayback]);
 
-  return { connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText, audioLevel, textOnly };
+  return {
+    connectionState, listeningState, messages, error, connect, disconnect, sendJson, sendText,
+    stop, prompt, setPrompt, bargeIn, setBargeIn, audioLevel, textOnly,
+  };
 }

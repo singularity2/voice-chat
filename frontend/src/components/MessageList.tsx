@@ -4,6 +4,7 @@ interface Message {
   role: "user" | "assistant";
   text: string;
   streaming?: boolean;
+  interrupted?: boolean;
 }
 
 interface MessageListProps {
@@ -20,7 +21,7 @@ export function MessageList({ messages }: MessageListProps) {
   if (messages.length === 0) {
     return (
       <div className="messages-empty">
-        <p>Click the button to start talking</p>
+        <p>Your conversation will appear here.</p>
       </div>
     );
   }
@@ -30,7 +31,11 @@ export function MessageList({ messages }: MessageListProps) {
       {messages.map((msg, i) => (
         <div key={i} className={`message message-${msg.role}`}>
           <span className="message-role">{msg.role === "user" ? "You" : "Assistant"}</span>
-          <p>{msg.text}{msg.streaming && <span className="streaming-cursor" />}</p>
+          <p>
+            {msg.text}
+            {msg.streaming && <span className="streaming-cursor" />}
+            {msg.interrupted && <span className="message-interrupted"> (interrupted)</span>}
+          </p>
         </div>
       ))}
       <div ref={endRef} />

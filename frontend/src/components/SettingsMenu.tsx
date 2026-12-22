@@ -1,12 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { CharacterSelect } from "./CharacterSelect";
 import { BrightIdeaLogin } from "./BrightIdeaLogin";
+import { PromptEditor } from "./PromptEditor";
+import type { PromptInfo } from "../hooks/useVoice";
 
 interface SettingsMenuProps {
   onSelectCharacter: (id: string) => void;
+  prompt: PromptInfo | null;
+  onApplyPrompt: (text: string | null) => void;
+  bargeIn: boolean;
+  onBargeInChange: (enabled: boolean) => void;
+  brightIdeaEnabled: boolean;
 }
 
-export function SettingsMenu({ onSelectCharacter }: SettingsMenuProps) {
+export function SettingsMenu({
+  onSelectCharacter,
+  prompt,
+  onApplyPrompt,
+  bargeIn,
+  onBargeInChange,
+  brightIdeaEnabled,
+}: SettingsMenuProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -40,7 +54,17 @@ export function SettingsMenu({ onSelectCharacter }: SettingsMenuProps) {
         <div className="settings-popover" role="menu">
           <label className="settings-label">Voice</label>
           <CharacterSelect onSelect={onSelectCharacter} />
-          <BrightIdeaLogin />
+          <label className="settings-toggle" title="Talking over the assistant stops it and starts a new question. Best with headphones; speaker audio can trigger it.">
+            <input
+              type="checkbox"
+              checked={bargeIn}
+              onChange={(e) => onBargeInChange(e.target.checked)}
+            />
+            Interrupt by talking (headphones recommended)
+          </label>
+          <label className="settings-label settings-section">System prompt</label>
+          <PromptEditor prompt={prompt} onApply={onApplyPrompt} />
+          {brightIdeaEnabled && <BrightIdeaLogin />}
         </div>
       )}
     </div>

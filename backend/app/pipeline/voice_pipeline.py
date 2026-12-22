@@ -19,6 +19,14 @@ from app.providers.llm.openai_compatible import create_openai_compatible_client
 
 logger = logging.getLogger(__name__)
 
+# Max LLM round-trips that may call tools per user turn (e.g. look up org, then list WLANs).
+# The final round runs without tools so the model must answer in text.
+MAX_TOOL_ROUNDS = 8
+
+
+def _next_tools(tools: list[dict] | None, depth: int) -> list[dict] | None:
+    return tools if depth + 1 < MAX_TOOL_ROUNDS else None
+
 
 class VoicePipeline:
     def __init__(self, mcp_manager: MCPManager):
@@ -34,12 +42,17 @@ class VoicePipeline:
             raise RuntimeError("Set GROQ_API_KEY in backend/.env before using Groq.")
         if groq_speech and find_spec("groq") is None:
             raise RuntimeError('Groq speech requires pip install -e ".[groq]" in backend/.')
+        azure_speech = "azure" in (settings.stt_provider, settings.tts_provider)
+        if azure_speech and not settings.azure_speech_key.strip():
+            raise RuntimeError("Set AZURE_SPEECH_KEY in backend/.env before using Azure Speech.")
 
         if settings.stt_provider == "whisper":
             from app.providers.stt.whisper import create_whisper_model
             self.whisper = create_whisper_model()
         elif settings.stt_provider == "groq":
             logger.info("STT provider: Groq")
+        elif settings.stt_provider == "azure":
+            logger.info(f"STT provider: Azure ({settings.azure_speech_region})")
 
         if settings.llm_provider == "bedrock":
             if not find_spec("anthropic") or not find_spec("boto3"):
@@ -79,6 +92,9 @@ class VoicePipeline:
         if settings.stt_provider == "groq":
             from app.providers.stt.groq_stt import transcribe as groq_transcribe
             return await groq_transcribe(audio_data, sample_rate)
+        if settings.stt_provider == "azure":
+            from app.providers.stt.azure_stt import transcribe as azure_transcribe
+            return await azure_transcribe(audio_data, sample_rate)
 
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self._transcribe_whisper, audio_data)
@@ -104,7 +120,9 @@ class VoicePipeline:
             async for chunk in self._generate_openai_compatible(history, tools):
                 yield chunk
 
-    async def _generate_openai_compatible(self, history: list[dict], tools: list[dict] | None) -> AsyncIterator[str]:
+    async def _generate_openai_compatible(
+        self, history: list[dict], tools: list[dict] | None, depth: int = 0
+    ) -> AsyncIterator[str]:
         kwargs = {
             "model": self.llm_model,
             "messages": history,
@@ -166,13 +184,17 @@ class VoicePipeline:
                     "content": result,
                 })
 
-            async for chunk in self._generate_openai_compatible(history, tools=None):
+            async for chunk in self._generate_openai_compatible(
+                history, _next_tools(tools, depth), depth + 1
+            ):
                 yield chunk
         else:
+            if not full_response:
+                logger.warning(f"LLM returned no text (tool round {depth})")
             history.append({"role": "assistant", "content": full_response})
 
     async def _generate_anthropic(
-        self, history: list[dict], tools: list[dict] | None, tools_provider
+        self, history: list[dict], tools: list[dict] | None, tools_provider, depth: int = 0
     ) -> AsyncIterator[str]:
         messages = [m for m in history if m["role"] != "system"]
         system_prompt = next(
@@ -205,6 +227,10 @@ class VoicePipeline:
             text = "".join(block.text for block in message.content if block.type == "text")
             if text:
                 history.append({"role": "assistant", "content": text})
+            else:
+                logger.warning(
+                    f"LLM returned no text (tool round {depth}, stop_reason={message.stop_reason})"
+                )
             return
 
         results = []
@@ -220,5 +246,7 @@ class VoicePipeline:
 
         history.append({"role": "assistant", "content": message.content})
         history.append({"role": "user", "content": results})
-        async for chunk in self._generate_anthropic(history, None, None):
+        async for chunk in self._generate_anthropic(
+            history, _next_tools(tools, depth), tools_provider, depth + 1
+        ):
             yield chunk

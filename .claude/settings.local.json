@@ -17,7 +17,16 @@
       "Bash(openssl req *)",
       "Bash(npm uninstall *)",
       "Bash(git rm *)",
-      "Bash(git add *)"
+      "Bash(git add *)",
+      "Bash(netstat -ano)",
+      "WebFetch(domain:console.groq.com)",
+      "Bash(.venv/Scripts/pip install *)",
+      "Bash(findstr \":8765\")",
+      "Bash(taskkill *)",
+      "Bash(cmd //c \"taskkill /PID 18604 /F\")",
+      "Bash(.venv/Scripts/python *)",
+      "Bash(git commit *)",
+      "Bash(git push *)"
     ]
   }
 }
