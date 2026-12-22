@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice interfaces for chatbots | Engineering brown bag</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#071825;color:#f4f5ea;font-family:Arial,sans-serif}
+main{width:min(100vw,177.7778vh);margin:auto;container-type:inline-size}
+section{position:relative;height:56.25cqw;padding:6cqw;background:#0b2333;font-size:2.05cqw;line-height:1.34;display:flex;flex-direction:column;justify-content:center;gap:2.5cqw}
+html.live body{display:grid;min-height:100vh;place-items:center}
+.live section:not(.active),aside{display:none}
+header,footer,small,b,button{font:bold 1.28cqw/1.4 Menlo,Consolas,monospace;letter-spacing:.06em;text-transform:uppercase}
+header,footer{position:absolute;left:6cqw;right:6cqw;display:flex;justify-content:space-between}
+header{top:3.6cqw;color:#67e4c6}
+footer{bottom:2.9cqw;color:#acc1ca;font-size:1cqw}
+h1,h2,h3,p,blockquote{margin:0}
+h1,h2,h3{line-height:1.06;letter-spacing:-.04em}
+h1{font-size:6.9cqw}
+h2{font-size:4.35cqw}
+h3{font-size:2.55cqw}
+em,b,a{color:#67e4c6;font-style:normal}
+strong,small{color:#ffc181}
+.lead,blockquote{font-size:2.65cqw;line-height:1.25;letter-spacing:-.02em}
+.grid,.bar,.tokens{display:flex;gap:1.5cqw}
+.grid>div{flex:1;background:#153548;padding:1.9cqw;border-top:.28cqw solid #67e4c6}
+.grid>div:nth-child(2){border-color:#ffc181}
+.grid p{margin-top:1.1cqw;color:#d0dfe4;font-size:1.88cqw}
+.row{display:grid;grid-template-columns:20cqw auto;align-items:baseline;border-top:1px solid #54707d;padding:1.2cqw 0;gap:1cqw}
+.row b{font-size:1.45cqw}
+blockquote{padding-left:2cqw;border-left:.35cqw solid #67e4c6}
+.bar,.tokens{gap:.24cqw;color:#071825;font-weight:bold;text-align:center}
+.bar div,.tokens div{background:#67e4c6;display:grid;place-content:center;font-size:1.65cqw;min-height:7cqw}
+.bar div{flex:1}
+.bar div:nth-child(even){background:#b7dbeb}
+.bar div:nth-child(3),.tokens div:nth-child(even){background:#ffc181}
+.tokens div{flex:1;font:700 1.8cqw/1.6 Menlo,Consolas,monospace;grid-template-rows:2cqw 3cqw 2cqw;padding:1cqw;position:relative;isolation:isolate}
+.tokens span{font-size:1.15cqw;letter-spacing:.1em}
+.tokens code{font-size:1.3cqw}
+.tokens .wave{position:absolute;inset:1cqw;height:auto;gap:.12cqw;opacity:.13;z-index:-1}
+.tokens .wave i{background:#071825}
+.wave{height:7cqw;display:flex;align-items:center;gap:.48cqw}
+.wave i{flex:1;background:#67e4c6;border-radius:1cqw}
+.wave i:nth-child(n+51){background:#ffc181}
+.source{font-size:1.5cqw;color:#c4d7e0}
+button{cursor:pointer;color:inherit;background:none;border:none;padding:0 .6cqw;font-size:inherit}
+dialog{width:min(44em,90vw);background:#fff9ec;color:#0b2333;border:0;padding:2em;font:20px/1.5 Arial,sans-serif}
+dialog button{float:right;margin-left:1em}
+dialog::backdrop{background:#071825bb}
+@page{size:16in 9in;margin:0}
+@media print{
+  html.live body{display:block;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  main{width:16in}
+  .live section:not(.active),section{display:flex;break-inside:avoid;break-after:page}
+  nav,dialog{display:none}
+}
+</style>
+<main>
+<section>
+<header>Engineering brown bag <span>10 minutes</span></header>
+<h1>Voice interfaces<br><em>for chatbots</em></h1>
+<div class="wave" aria-hidden="true"></div>
+<p class="lead">When should the bot speak? How long can it wait?<br>And when should it stop?</p>
+<aside>0:00–0:45 · In a text chat, pressing Send tells the bot it’s time to answer. What replaces Send in a conversation? Try an experiment: raise your hand when you think I’m done asking. Say “Who’s on call for Payments…” Pause a full second. Then add “in Europe?”</aside>
+</section>
+<section>
+<header>Taking turns <span>01 / Input</span></header>
+<h2>Was that silence the end of a thought?</h2>
+<blockquote>“Who’s on call for Payments <strong>…</strong> in Europe?”</blockquote>
+<div>
+<div class="row"><b>Push to talk</b><span>Release means “I’m done.” Predictable, but now speaking takes a hand.</span></div>
+<div class="row"><b>Silence timer</b><span>Voice activity detection (VAD) tells us speech stopped. A 500 ms timer would cut off that one-second pause.</span></div>
+<div class="row"><b>Use the words</b><span>A model can wait after “for…” but “Payments” already sounds complete. It still has to guess.</span></div>
+</div>
+<p><em>Wait longer:</em> fewer cutoffs. <strong>Wait less:</strong> faster replies.</p>
+<aside>0:45–2:00 · Ask whose hand went up before Europe. A detector classifies little windows of sound as speech or non-speech. Deciding whether the person has yielded the floor is a separate problem called endpointing. Five hundred milliseconds is an example, not a recommended setting. Try the same test with someone thinking aloud, a noisy kitchen and a headset. Count premature replies as well as delays. Push to talk is a useful baseline because it removes this particular guessing game.</aside>
+</section>
+<section>
+<header>Taking turns <span>02 / Interruption</span></header>
+<h2>Can I talk while it’s talking?</h2>
+<div class="grid">
+<div><h3>Strict turn-taking</h3><p><em>Bot:</em> “Maya covers Europe until…”</p><p><strong>You:</strong> “Sorry, I meant the US.”</p><p>The mic is gated. Your correction never reaches the bot.</p></div>
+<div><h3>Full duplex</h3><p><em>Bot:</em> “Maya covers Eur—”</p><p><strong>You:</strong> “Sorry, I meant the US.”</p><p>Both audio paths stay open. The bot can hear the correction and yield.</p></div>
+</div>
+<p>On interruption, stop playback, empty the audio queue and ignore late chunks from the old turn.</p>
+<p class="source">In the browser: <a href="https://developers.openai.com/api/docs/guides/voice-webrtc?api=live">WebRTC</a> carries audio both ways. The client can handle echo cancellation and mute.</p>
+<aside>2:00–3:05 · Act out the two versions. Ask what should happen if I just say “uh-huh” instead. Full duplex makes overlap possible; the system still has to decide when to stop. A turn-based bot can also support barge-in by monitoring the mic and cancelling its current reply. Echo cancellation helps avoid mistaking the speaker for the user. Stop locally first, cancel generation upstream where possible, and track how much audio played. Generated text isn’t necessarily what I heard.</aside>
+</section>
+<section>
+<header>Latency <span>03 / From last word to first reply</span></header>
+<h2>In voice, the delays add up</h2>
+<p>A text chatbot can show a typing indicator. On a voice call, the same wait can sound like a dropped connection.</p>
+<p><em>You finish speaking.</em> Here’s one example of what still has to happen:</p>
+<div class="bar">
+<div>Listen for silence<br>500 ms</div><div>STT: finish transcript<br>200 ms</div><div>LLM: draft a phrase<br>500 ms</div><div>TTS: start speaking<br>300 ms</div>
+</div>
+<p class="lead"><strong>1.5 seconds of silence</strong> before you hear a word.</p>
+<p>A soft tone, “Hmm…” or “Let me look that up” can signal progress. Streaming can shorten the wait itself.</p>
+<aside>3:05–4:45 · Ask “Who’s on call?” and wait a beat and a half before answering. Try it again with “Let me look that up” while checking the schedule. Same time to the answer, different experience. The numbers are illustrative, not benchmarks. We’ve already been listening while the user speaks. Now we wait for silence, finish speech-to-text, generate a phrase with the language model, then synthesize and play the first audio. Overlap stages by transcribing during speech and synthesizing the first stable phrase. A tool call may add seconds. Use a cue only when useful; a reflexive “Hmm” on every turn gets old fast.</aside>
+</section>
+<section>
+<header>Architecture <span>04 / Two paths</span></header>
+<h2>Does speech have to become text?</h2>
+<div class="grid">
+<div><b>Cascade</b><h3>STT → LLM → TTS</h3><p>Speech to text, a language model, then text to speech.</p><p>Reuse a chatbot and swap each stage. Plain text can lose timing, emphasis and tone.</p></div>
+<div><small>Native multimodal</small><h3>Audio → model → audio</h3><p>The model hears speech and generates speech directly.</p><p>OpenAI’s new <a href="https://developers.openai.com/api/docs/models/gpt-live-1.2">GPT-Live-1.2</a> listens while speaking and can also take live video.</p></div>
+</div>
+<p><em>Architecture and turn-taking are separate choices.</em> A cascade can listen during playback, too.</p>
+<aside>4:45–6:00 · Say “really?” twice, once skeptically and once excitedly. A transcript can be identical. A native speech model has access to more cues, though that doesn’t guarantee it interprets them correctly. In a cascade we can inspect what the recognizer heard and put the same text through our existing agent. GPT-Live is one specific full-duplex product; don’t assume every multimodal model supports concurrent input and output.</aside>
+</section>
+<section>
+<header>Under the hood <span>05 / Training example</span></header>
+<h2>How does a model learn speech and text?</h2>
+<p>Align a recording with its transcript. For each span, choose written tokens or discrete units from a speech encoder.</p>
+<div>
+<p class="lead">“Who’s on call for Payments in Europe?”</p>
+<p>↓ &nbsp; Mix spans from the two representations</p>
+</div>
+<div class="tokens" aria-label="Text Who’s, speech units for on call, text for Payments, speech units for in Europe">
+<div><span>TEXT</span>Who’s</div>
+<div><span>AUDIO</span>on call<code>42 18 73 …</code><span class="wave" aria-hidden="true"></span></div>
+<div><span>TEXT</span>for Payments</div>
+<div><span>AUDIO</span>in Europe<code>09 51 86 …</code><span class="wave" aria-hidden="true"></span></div>
+</div>
+<p><em>One sequence → one language model → predict the next token.</em></p>
+<p class="source">Adapted from <a href="https://arxiv.org/abs/2402.05755">Spirit LM (Nguyen et al.)</a>. Illustrative IDs, not a description of GPT-Live training.</p>
+<aside>6:00–7:20 · Read the sentence once. Point to the green words and the orange numbers. The numbers are invented identifiers for short sound units, not characters, raw samples or word IDs. The labels above them are for us, not extra input. Spirit LM continued training a text model with text, speech and interleaved examples. Predicting across the switches connects the two representations. A speech decoder can turn generated speech units back into sound. This diagram explains mixed modalities, not simultaneous listening and speaking.</aside>
+</section>
+<section>
+<header>Build or buy <span>06 / Options and cost</span></header>
+<h2>What does a minute cost?</h2>
+<div class="grid">
+<div><b>Open source · self-hosted</b><p>STT: Whisper, Parakeet<br>TTS: Kokoro, Piper</p></div>
+<div><small>Commercial APIs</small><p>STT: Deepgram, OpenAI<br>TTS: ElevenLabs, OpenAI</p></div>
+</div>
+<p><em>One active minute:</em> 30 seconds of input and 400 output characters.</p>
+<div>
+<div class="row"><b>Cascade</b><span>Whisper $0.003 + TTS-1 $0.006 = <strong>$0.009</strong> + chatbot</span></div>
+<div class="row"><b>GPT-Live-1.2</b><span><strong>$0.05</strong> for audio only + backend model and tools</span></div>
+</div>
+<p class="source"><a href="https://developers.openai.com/api/docs/pricing">OpenAI list prices · Dec 2026</a> · USD estimates, different capabilities and billing units.</p>
+<aside>7:20–8:35 · This is a sample workload, not a quality comparison. Assume we send only 30 seconds to Whisper at $0.006 per minute. TTS-1 costs $15 per million characters, so 400 characters cost six tenths of a cent. Add the LLM and any tool costs. GPT-Live charges for active session time, including pauses, billed per second. Standby is $0.02 per minute and video is $0.07 per minute while shared. A local model trades API charges for capacity and maintenance. Check each checkpoint and voice license before deployment.</aside>
+</section>
+<section>
+<header>Output design <span>07 / Prompting for voice</span></header>
+<h2>You can’t skim a spoken answer</h2>
+<p>I find it natural to talk through a messy thought, but I’d rather read a long reply. When the bot has to speak, I give it this prompt:</p>
+<blockquote>“Lead with the answer in one short sentence. Offer details only if asked. Use spoken language, no Markdown, URLs or code.”</blockquote>
+<div class="grid">
+<div><small>What the schedule shows</small><p>PAY-US · Maya · 09:00–17:00 ET<br>Backup: Jo · Escalation policy</p></div>
+<div><b>What the caller hears</b><p>“Maya’s on call until five p.m. Eastern.”</p></div>
+</div>
+<aside>8:35–10:00 · Try reading the whole schedule aloud, then say just the answer. When I’m at a screen I often want voice in and text out. On a call, the short answer has to stand on its own. If I ask “Who’s the backup?” the bot can just say “Jo.” For a cascade, keep the display payload separate and send only validated spoken text to synthesis. For direct audio, give the model the same brevity instructions. Return to the opening question: wait for me to finish, let me correct myself, then answer and give me the floor back.</aside>
+</section>
+</main>
+<dialog aria-label="Speaker notes"><button onclick="this.parentElement.close()">Close</button><p></p></dialog>
+<script>
+const slides = [...document.querySelectorAll('section')];
+const notes = document.querySelector('dialog');
+const page = n => String(n).padStart(2, '0');
+let current = 0;
+for (const wave of document.querySelectorAll('.wave')) {
+  for (let i = 0; i < 100; i++) {
+    const bar = document.createElement('i');
+    const amplitude = Math.abs(Math.sin(i * Math.PI / 50));
+    bar.style.height = `${5 + 94 * amplitude ** 2 * (.25 + .75 * Math.abs(Math.cos(i * 7)))}%`;
+    wave.append(bar);
+  }
+}
+slides.forEach((slide, i) => {
+  const footer = document.createElement('footer');
+  footer.innerHTML = `<span>Voice interfaces for chatbots</span>
+    <nav><button onclick="move(-1)">← Back</button><button onclick="toggleNotes()">N · Notes</button>
+    <button onclick="fullscreen()">F · Full screen</button><button onclick="move(1)">Next →</button></nav>
+    <span>${page(i + 1)} / ${page(slides.length)}</span>`;
+  slide.append(footer);
+});
+function show() {
+  current = Math.min(slides.length, Math.max(1, parseInt(location.hash.slice(1), 10) || 1)) - 1;
+  slides.forEach((slide, i) => slide.classList.toggle('active', i === current));
+  notes.querySelector('p').textContent = slides[current].querySelector('aside').textContent;
+}
+function move(delta) {
+  location.hash = Math.min(slides.length, Math.max(1, current + 1 + delta));
+}
+function toggleNotes() {
+  if (notes.open) notes.close();
+  else notes.showModal();
+}
+function fullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen();
+}
+addEventListener('hashchange', show);
+addEventListener('keydown', event => {
+  if (event.altKey || event.metaKey || event.ctrlKey) return;
+  if (event.key === ' ' && event.target.matches('button')) return;
+  switch (event.key.toLowerCase()) {
+    case 'arrowright': case 'pagedown': case ' ': move(1); break;
+    case 'arrowleft': case 'pageup': move(-1); break;
+    case 'home': move(-slides.length); break;
+    case 'end': move(slides.length); break;
+    case 'n': toggleNotes(); break;
+    case 'f': fullscreen(); break;
+    default: return;
+  }
+  event.preventDefault();
+});
+show();
+document.documentElement.classList.add('live');
+</script>
+</html>
