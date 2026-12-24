@@ -10,7 +10,7 @@ dependencies = [
     "uvicorn>=0.29.0",
     "fastapi>=0.111.0",
     "websockets>=12.0",
-    "mcp>=1.0.0",
+    "mcp>=1.8.0,<2",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",
     "numpy>=1.26.0",
@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-kokoro = ["kokoro>=0.3.0"]
+kokoro = ["kokoro>=0.3.0", "torch<2.16"]  # torch 2.16 removed torch.jit.script used by misaki[en]
 f5-tts = ["f5-tts>=0.3.0"]
 anthropic = ["anthropic>=0.28.0"]
 bedrock = ["anthropic[bedrock]>=0.49.0"]

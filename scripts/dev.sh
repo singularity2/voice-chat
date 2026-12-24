@@ -45,18 +45,48 @@ if [ ! -f .env ]; then
     cp .env.example .env
     echo "Created .env from .env.example — edit it with your API keys."
 fi
-if [ -f .venv/bin/activate ]; then
-    source .venv/bin/activate
+if [ ! -f .venv/bin/activate ]; then
+    PYTHON_BIN=""
+    for candidate in python3.12 python3.11 python3.13 python3; do
+        if command -v "$candidate" &>/dev/null \
+            && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+            PYTHON_BIN="$(command -v "$candidate")"
+            break
+        fi
+    done
+    if [ -z "$PYTHON_BIN" ]; then
+        echo "ERROR: Python 3.11+ is required but was not found. Install it (e.g. 'brew install python@3.12')."
+        exit 1
+    fi
+    echo "Creating backend virtualenv with $PYTHON_BIN..."
+    "$PYTHON_BIN" -m venv .venv
 fi
-pip install -e ".[dev]" -q 2>/dev/null
+source .venv/bin/activate
+# Install optional extras required by the providers selected in .env
+EXTRAS="dev"
+for provider in $(grep -E '^(LLM|STT|TTS)_PROVIDER=' .env | cut -d= -f2 | tr -d '"'"'"' \r'); do
+    case "$provider" in
+        anthropic|bedrock|groq|kokoro|parakeet) EXTRAS="$EXTRAS,$provider" ;;
+        f5) EXTRAS="$EXTRAS,f5-tts" ;;
+    esac
+done
+echo "Installing backend dependencies ([$EXTRAS])..."
+if ! pip install -e ".[$EXTRAS]" -q; then
+    echo "ERROR: Failed to install backend dependencies."
+    exit 1
+fi
 python main.py &
 BACKEND_PID=$!
 
-# Wait for backend to be ready (model loading can take 30+ seconds)
+trap 'kill $BACKEND_PID 2>/dev/null' EXIT
+
+# Wait for backend to be ready (model loading/downloads can take minutes on first run)
 echo "Waiting for backend..."
-for i in $(seq 1 60); do
+BACKEND_READY=0
+for i in $(seq 1 300); do
     if curl -sf http://localhost:8765/health >/dev/null 2>&1; then
         echo "Backend ready."
+        BACKEND_READY=1
         break
     fi
     if ! kill -0 $BACKEND_PID 2>/dev/null; then
@@ -65,6 +95,10 @@ for i in $(seq 1 60); do
     fi
     sleep 1
 done
+if [ "$BACKEND_READY" != 1 ]; then
+    echo "ERROR: Backend did not become ready within 300s."
+    exit 1
+fi
 
 # Start frontend
 cd "$SCRIPT_DIR/../frontend"
